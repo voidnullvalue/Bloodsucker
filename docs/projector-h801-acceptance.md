@@ -228,7 +228,8 @@ Shortly after the final snapshot, `projector-h801/status` began alternating
 increase (`5155` -> `5255` s), so this was not a device reboot. ICMP to
 `192.168.88.46` returned 100% loss. The retained state still reported Manual and
 all outputs off. No physical power cycle was performed, and the firmware was not
-modified.
+modified. A later check returned `status online` again with the same retained
+Manual/all-off state; ICMP remained blocked.
 
 ## Reconnect and restart
 
