@@ -16,13 +16,29 @@ class MqttClient(
     private val scope: CoroutineScope,
     private val onState: (Boolean, String?) -> Unit,
     private val onMessage: (String, ByteArray, Boolean) -> Unit,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * Exact topic filter set this connection subscribes to after CONNACK.
+     *
+     * The default keeps the historical discovery behaviour: the native Geo and
+     * H801 retained snapshots are requested before the `#` wildcard so a flooded
+     * or large replay cannot hide them. A dedicated single-purpose connection
+     * (for example the H801 control/state client) can instead request only the
+     * exact topics it owns, so it never receives unrelated fan-out at all.
+     */
+    private val subscriptions: List<String> = DEFAULT_SUBSCRIPTIONS
 ) {
     companion object {
         // `ble/_inventory` is a retained snapshot that is just over 1 MiB. Keep
         // enough room for useful inventory messages, while still bounding memory.
         internal const val MAX_INBOUND_PACKET_BYTES = 8 * 1024 * 1024
         private const val DISCARD_BUFFER_BYTES = 16 * 1024
+
+        /** Discovery policy: native exact topics before the wildcard `#` fan-out. */
+        internal val DEFAULT_SUBSCRIPTIONS: List<String> =
+            listOf(EsphomeLight.STATE_TOPIC, EsphomeLight.AVAILABILITY_TOPIC) +
+                ProjectorH801.prioritySubscriptions +
+                "#"
     }
 
     @Volatile private var socket: Socket? = null
@@ -55,16 +71,9 @@ class MqttClient(
                     val conn = ByteArray(connLen); input.readFully(conn)
                     if (connType shr 4 != 2 || conn.size < 2 || conn[1].toInt() != 0) throw IOException("Broker rejected connection")
                     onState(true, null)
-                    // Ask for the authoritative retained snapshots of the explicit
-                    // native devices before the wildcard. A large or flooded '#'
-                    // replay can otherwise delay or hide them even though the broker
-                    // has retained state. Keep the wildcard for future/unknown
-                    // discovery and existing semantics. Reconnect re-runs this exact
-                    // priority sequence on the new socket.
-                    subscribe(out, EsphomeLight.STATE_TOPIC)
-                    subscribe(out, EsphomeLight.AVAILABILITY_TOPIC)
-                    ProjectorH801.prioritySubscriptions.forEach { subscribe(out, it) }
-                    subscribe(out, "#")
+                    // Subscribe in the configured order. Reconnect re-runs this
+                    // exact sequence on the new socket.
+                    subscriptions.forEach { subscribe(out, it) }
                     backoff = 1_000L
                     while (isActive && running) {
                         try { readPacket(input) }

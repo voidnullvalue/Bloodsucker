@@ -39,10 +39,13 @@ internal interface HomeTransport {
     }
 }
 
-private class MqttHomeTransport(scope: CoroutineScope) : HomeTransport {
+private class MqttHomeTransport(
+    scope: CoroutineScope,
+    subscriptions: List<String> = MqttClient.DEFAULT_SUBSCRIPTIONS
+) : HomeTransport {
     private var onConnection: ((Boolean, String?) -> Unit)? = null
     private var onMessage: ((String, ByteArray, Boolean) -> Unit)? = null
-    private val client = MqttClient(scope, { connected, error -> onConnection?.invoke(connected, error) }, { topic, bytes, retained -> onMessage?.invoke(topic, bytes, retained) })
+    private val client = MqttClient(scope, { connected, error -> onConnection?.invoke(connected, error) }, { topic, bytes, retained -> onMessage?.invoke(topic, bytes, retained) }, subscriptions = subscriptions)
 
     override fun setListener(onConnection: (Boolean, String?) -> Unit, onMessage: (String, ByteArray, Boolean) -> Unit) {
         this.onConnection = onConnection; this.onMessage = onMessage
@@ -64,14 +67,23 @@ class HomeRepository internal constructor(
     private val projectorDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val projectorCoalesceWindowMs: Long = 120L,
     private val projectorBarrierTimeoutMs: Long = 5_000L,
-    private val projectorPublishTimeoutMs: Long = 2_000L
+    private val projectorPublishTimeoutMs: Long = 2_000L,
+    /**
+     * Dedicated single-purpose connection for the H801 projector. It subscribes
+     * only to the exact H801 state/status topics, so the BLE bridge fan-out on
+     * the wildcard `#` connection can never delay an H801 state report. Commands
+     * are published on this connection too. When null the repository falls back
+     * to the single wildcard transport (used by focused unit tests).
+     */
+    private val projectorTransportFactory: ((CoroutineScope) -> HomeTransport)? = null
 ) {
     constructor(context: Context) : this(
         AndroidHomePreferences(context.applicationContext.getSharedPreferences("bloodsucker", Context.MODE_PRIVATE)),
         { scope -> MqttHomeTransport(scope) },
         { GatewayControls.fetch() },
         { id -> WledMetadataClient.fetch(id) },
-        autoStart = true
+        autoStart = true,
+        projectorTransportFactory = { scope -> MqttHomeTransport(scope, ProjectorH801.prioritySubscriptions) }
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -79,13 +91,25 @@ class HomeRepository internal constructor(
     val state: StateFlow<AppState> = mutable.asStateFlow()
     private val clientId = prefs.getString("clientId", null) ?: "bloodsucker-android-${UUID.randomUUID()}".also { prefs.putString("clientId", it) }
     private val transport = transportFactory(scope).also { it.setListener(::connectionChanged, ::messageReceived) }
+    // The projector owns a separate exact-topic connection so wildcard fan-out
+    // cannot delay its state reports. Null keeps the legacy single transport.
+    private val dedicatedProjectorTransport: HomeTransport? =
+        projectorTransportFactory?.invoke(scope)?.also { it.setListener(::projectorConnectionChanged, ::projectorMessageReceived) }
+    private val projectorTransport: HomeTransport get() = dedicatedProjectorTransport ?: transport
     private val metadataLoading = mutableSetOf<String>()
     private val geoRevision = AtomicLong(0)
     private val connectionEpoch = AtomicLong(0)
     @Volatile private var geoOfflineEpoch = -1L
     @Volatile private var projectorOfflineEpoch = -1L
+    // Projector availability/mode are valid only for the current projector
+    // connection epoch; a reconnect never authorizes commands from stale state.
+    private val projectorConnectionEpoch = AtomicLong(0)
+    @Volatile private var projectConnected = false
+    // Emits whenever projector-relevant state or connection changes, so the
+    // all-off barrier is not tied to (and delayed by) the wildcard AppState.
+    private val projectorRevision = MutableStateFlow(0L)
     // Commands may only use projector availability and mode observed on the
-    // current MQTT connection; reconnect never authorizes from stale state.
+    // current projector connection; reconnect never authorizes from stale state.
     @Volatile private var projectorAvailabilityEpoch = -1L
     @Volatile private var projectorModeEpoch = -1L
     // Serializes the Geo optimistic command guard/commit with authoritative MQTT
@@ -112,8 +136,15 @@ class HomeRepository internal constructor(
             scope.launch(Dispatchers.IO) { while (isActive) { loadGatewayControls(); delay(30_000) } }
         }
     }
-    fun connect() { mutable.update { it.copy(connection = ConnectionState.CONNECTING, lastError = null) }; transport.connect(state.value.brokerUri, clientId) }
-    fun disconnect() = transport.disconnect()
+    fun connect() {
+        mutable.update { it.copy(connection = ConnectionState.CONNECTING, lastError = null) }
+        transport.connect(state.value.brokerUri, clientId)
+        dedicatedProjectorTransport?.connect(state.value.brokerUri, "$clientId-h801")
+    }
+    fun disconnect() {
+        transport.disconnect()
+        dedicatedProjectorTransport?.disconnect()
+    }
     fun setBroker(value: String) { val clean = value.trim(); if (!clean.startsWith("tcp://") && !clean.startsWith("ssl://") && !clean.startsWith("tls://")) return; prefs.putString("broker", clean); mutable.update { it.copy(brokerUri = clean) }; connect() }
     fun toggleFavorite(key: String) { val set = prefs.getStringSet("favorites", emptySet()).toMutableSet(); if (!set.add(key)) set.remove(key); prefs.putStringSet("favorites", set); mutable.update { s -> s.copy(devices = s.devices.map { if (it.key == key) it.copy(favorite = key in set) else it }) } }
     fun setAlias(key: String, alias: String, room: String) { prefs.putString("alias:$key", alias.trim()); prefs.putString("room:$key", room.trim()); mutable.update { s -> s.copy(devices = s.devices.map { if (it.key == key) it.copy(name = alias.ifBlank { it.name }, room = room.trim()) else it }) } }
@@ -310,8 +341,8 @@ class HomeRepository internal constructor(
 
     /** Availability must be freshly observed on this connection, never carried over a reconnect. */
     private fun projectorAvailable(): Boolean {
-        if (state.value.connection != ConnectionState.CONNECTED) {
-            projectorError("Projector control was not sent while the broker is disconnected.")
+        if (!projectConnected) {
+            projectorError("Projector control was not sent while its control connection is disconnected.")
             return false
         }
         val device = projectorDevice()
@@ -319,7 +350,7 @@ class HomeRepository internal constructor(
             projectorError("Projector control was not sent until its availability reports online.")
             return false
         }
-        if (projectorAvailabilityEpoch != connectionEpoch.get()) {
+        if (projectorAvailabilityEpoch != projectorConnectionEpoch.get()) {
             projectorError("Projector control was not sent until its availability is reported on this connection.")
             return false
         }
@@ -330,7 +361,7 @@ class HomeRepository internal constructor(
     private fun projectorManualReady(): Boolean {
         if (!projectorAvailable()) return false
         val mode = projectorDevice()?.projector?.mode
-        if (projectorModeEpoch != connectionEpoch.get() || mode == null) {
+        if (projectorModeEpoch != projectorConnectionEpoch.get() || mode == null) {
             projectorError("Projector controls are disabled until its mode is reported on this connection.")
             return false
         }
@@ -458,21 +489,23 @@ class HomeRepository internal constructor(
 
     private suspend fun awaitManualConfirmation(generation: Long): Boolean {
         // A cached Manual value from before a reconnect is not a confirmation.
-        fun isManual(s: AppState): Boolean = s.connection == ConnectionState.CONNECTED &&
-            projectorModeEpoch == connectionEpoch.get() &&
-            s.devices.firstOrNull { ProjectorH801.isProjectorDevice(it) }?.projector?.mode == ProjectorMode.MANUAL
-        if (isManual(state.value)) return true
-        val result = withTimeoutOrNull(projectorBarrierTimeoutMs) {
-            state.first { s -> s.connection != ConnectionState.CONNECTED || projectorGeneration.get() != generation || isManual(s) }
+        fun isManual(): Boolean = projectConnected &&
+            projectorModeEpoch == projectorConnectionEpoch.get() &&
+            state.value.devices.firstOrNull { ProjectorH801.isProjectorDevice(it) }?.projector?.mode == ProjectorMode.MANUAL
+        if (isManual()) return true
+        withTimeoutOrNull(projectorBarrierTimeoutMs) {
+            projectorRevision.first {
+                isManual() || !projectConnected || projectorGeneration.get() != generation
+            }
         } ?: return false
-        return result.connection == ConnectionState.CONNECTED && projectorGeneration.get() == generation && isManual(result)
+        return isManual() && projectorGeneration.get() == generation
     }
 
     private suspend fun publishProjectorAwait(topic: String, payload: String): Boolean {
-        if (state.value.connection != ConnectionState.CONNECTED || payload.length > 4096) return false
+        if (!projectConnected || payload.length > 4096) return false
         val completion = CompletableDeferred<Boolean>()
         val accepted = runCatching {
-            transport.publishWithCompletion(topic, payload) { completion.complete(it) }
+            projectorTransport.publishWithCompletion(topic, payload) { completion.complete(it) }
         }.getOrDefault(false)
         if (!accepted) return false
         // QoS 0 has no broker ack; this is the local flush completion boundary.
@@ -484,10 +517,42 @@ class HomeRepository internal constructor(
         cancelProjectorQueue()
         synchronized(stateLock) {
             if (connected) connectionEpoch.incrementAndGet()
+            // With no dedicated projector transport the projector shares this
+            // connection, so its session/epochs must follow the wildcard link.
+            if (dedicatedProjectorTransport == null) projectConnectionChangedLocked(connected)
             mutable.update { it.copy(connection = if (connected) ConnectionState.CONNECTED else if (error == null) ConnectionState.CONNECTING else ConnectionState.DISCONNECTED, lastError = error) }
         }
     }
+
+    private fun projectorConnectionChanged(connected: Boolean, error: String?) {
+        // A reconnect/loss of the exact-topic projector link drops queued
+        // commands and invalidates availability/mode observed on the old link.
+        cancelProjectorQueue()
+        synchronized(stateLock) {
+            projectConnectionChangedLocked(connected)
+            if (!connected && error != null) mutable.update { it.copy(lastError = error) }
+        }
+    }
+
+    private fun projectConnectionChangedLocked(connected: Boolean) {
+        projectConnected = connected
+        if (connected) projectorConnectionEpoch.incrementAndGet()
+        projectorRevision.update { it + 1 }
+    }
+
     private fun messageReceived(topic: String, bytes: ByteArray, retained: Boolean) {
+        // The dedicated projector connection owns H801 state. Ignore the stale
+        // wildcard duplicate so a delayed replay can never override it.
+        if (dedicatedProjectorTransport != null && topic in ProjectorH801.topics) return
+        ingest(topic, bytes, retained)
+    }
+
+    private fun projectorMessageReceived(topic: String, bytes: ByteArray, retained: Boolean) {
+        if (topic !in ProjectorH801.topics) return
+        ingest(topic, bytes, retained)
+    }
+
+    private fun ingest(topic: String, bytes: ByteArray, retained: Boolean) {
         val now = clock()
         val result = TopicDiscovery.parse(topic, bytes, now)
         synchronized(stateLock) {
@@ -505,14 +570,14 @@ class HomeRepository internal constructor(
             }
             result.device?.takeIf { it.kind == DeviceKind.PROJECTOR }?.let { incoming ->
                 if (incoming.explicitAvailability) {
-                    projectorAvailabilityEpoch = connectionEpoch.get()
+                    projectorAvailabilityEpoch = projectorConnectionEpoch.get()
                     if (incoming.online) {
-                        if (!retained || projectorOfflineEpoch != connectionEpoch.get()) projectorOfflineEpoch = -1L
+                        if (!retained || projectorOfflineEpoch != projectorConnectionEpoch.get()) projectorOfflineEpoch = -1L
                     } else {
-                        projectorOfflineEpoch = connectionEpoch.get()
+                        projectorOfflineEpoch = projectorConnectionEpoch.get()
                     }
                 }
-                if (incoming.projector?.mode != null) projectorModeEpoch = connectionEpoch.get()
+                if (incoming.projector?.mode != null) projectorModeEpoch = projectorConnectionEpoch.get()
             }
             mutable.update { current ->
                 if (!result.recognized) return@update current.copy(ignoredTopics = current.ignoredTopics + 1)
@@ -531,6 +596,7 @@ class HomeRepository internal constructor(
                 result.forecast?.let { f -> val old = forecasts.firstOrNull { it.index == f.index }; val merged = Forecast(f.index, f.date.ifBlank { old?.date.orEmpty() }, f.high.ifBlank { old?.high.orEmpty() }, f.low.ifBlank { old?.low.orEmpty() }, f.sunrise.ifBlank { old?.sunrise.orEmpty() }, f.sunset.ifBlank { old?.sunset.orEmpty() }); forecasts = (forecasts.filterNot { it.index == f.index } + merged).sortedBy { it.index } }
                 current.copy(devices = devices.sortedDevices(), forecasts = forecasts, recognizedTopics = current.recognizedTopics + 1)
             }
+            if (result.device?.kind == DeviceKind.PROJECTOR) projectorRevision.update { it + 1 }
         }
     }
     private fun loadWledMetadata(id: String) {
@@ -563,7 +629,7 @@ class HomeRepository internal constructor(
                 lastSeen = if (retained) old.lastSeen else new.lastSeen
             )
         } else if (new.kind == DeviceKind.PROJECTOR) {
-            val ignoreRetainedOnline = new.explicitAvailability && retained && new.online && projectorOfflineEpoch == connectionEpoch.get()
+            val ignoreRetainedOnline = new.explicitAvailability && retained && new.online && projectorOfflineEpoch == projectorConnectionEpoch.get()
             new.copy(
                 name = inheritedName,
                 readings = (old.readings.associateBy { it.label } + new.readings.associateBy { it.label }).values.toList(),

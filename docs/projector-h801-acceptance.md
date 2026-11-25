@@ -289,3 +289,129 @@ head were verified directly.
   accessibility hierarchy.
 - No firmware, LedFx/E1.31 universe, broker, or unrelated device configuration
   was changed. No credentials were read or stored.
+
+## Corrective update — all-off while Streaming now passes (2026-11-25 evening)
+
+The failure recorded above ("All off while streaming — FAILED under real broker
+load") is fixed. The earlier broad, uncommitted BLE/parser/diagnostic
+optimizations (a `ble/` byte pre-filter in `TopicDiscovery`, coalesced ignored
+topic counters, and swallow-all handler exceptions in `MqttClient`) were
+**reverted**. Wildcard `#` discovery/BLE ingest is byte-for-byte the previously
+accepted code. The fix is instead a dedicated single-purpose connection for the
+H801 projector.
+
+### What changed
+
+- `app/src/main/java/com/bloodsucker/home/mqtt/MqttClient.kt` — added a
+  `subscriptions` parameter (default is the existing discovery policy:
+  native exact topics then `#`). A connection can now request only the exact
+  topics it owns.
+- `app/src/main/java/com/bloodsucker/home/data/HomeRepository.kt` — the H801
+  projector now has its own exact-topic MQTT client
+  (`ProjectorH801.prioritySubscriptions` only) on a separate socket with its own
+  client id. All H801 state is applied from that connection and all H801
+  commands are published on it. H801 topics arriving on the wildcard `#`
+  connection are ignored as stale duplicates. Projector availability/mode are
+  tracked against a dedicated projector-connection epoch and the all-off barrier
+  waits on a projector-only signal, so it no longer depends on wildcard
+  throughput. Reconnect drops queued commands and invalidates stale
+  availability/mode (no replay, no stale-authorization bypass).
+- `app/src/test/java/com/bloodsucker/home/data/ProjectorControlIsolationTest.kt`
+  — focused isolation/flood regression (5 tests): wildcard duplicates ignored;
+  wildcard discovery unchanged; all-off Manual barrier completes while the
+  wildcard is flooded and every command is published on the exact-topic client
+  only; projector reconnect invalidates epochs; disconnect drops a queued slider
+  and never replays it. The prior uncommitted broad flood tests were removed.
+- `app/src/main/java/com/bloodsucker/home/discovery/TopicDiscovery.kt` —
+  restored to HEAD (unchanged).
+
+No firmware, LedFx, E1.31 universe, AutoLED, or unrelated UI change was made.
+
+### Build and tests
+
+```sh
+./gradlew --no-daemon --console=plain testDebugUnitTest assembleDebug
+```
+
+**BUILD SUCCESSFUL**. `app/build/test-results/testDebugUnitTest/*.xml` reports
+**90 tests, 0 failures, 0 errors, 0 skipped** across 11 test classes (including
+the new `ProjectorControlIsolationTest`, 5 tests). Debug APK:
+`app/build/outputs/apk/debug/app-debug.apk`, 17,413,387 bytes, SHA-256
+`c07da3bbc7d8b2152071f64e85fdd60f538b28db204368acaa0243de9055c4dd`.
+
+### Deployment
+
+- Installed-APK backup before update:
+  `/home/void/bloodsucker-acceptance-backup/installed-apk/bloodsucker-0.1.13-pre-isolation-installed.apk`
+  SHA-256 `8fad832f66fee979512c7df540ecb1381b3ee0f2692db92d21ebbd0b5e08499d`.
+- `adb -s 1C181FDF60009P install -r app/build/outputs/apk/debug/app-debug.apk`
+  → `Success`. `lastUpdateTime=2026-11-25 14:25:16`, `firstInstallTime`
+  preserved at `2026-11-25 13:12:23`, existing broker/client-id preferences
+  preserved.
+
+### All-off while Streaming — PASSED under real broker + BLE load
+
+Evidence: `/home/void/bloodsucker-acceptance-backup/corrective/alloff_capture.log`,
+`screens *_streaming.png`, `screen_alloff_find4.png`, `screen_after_alloff.png`.
+
+The projector was Streaming with a live E1.31 sender (the accepted-packet
+counter was increasing). The wildcard `#` connection was simultaneously flooded
+by the BLE bridge (the app showed live BLE/Govee devices and `Just now` updates).
+At 14:31:18 the app's `All off (Motor + lights)` button was pressed:
+
+```
+2026-11-25T14:31:17-0600 projector-h801/fan/projector_motor/state ON
+2026-11-25T14:31:17-0600 projector-h801/select/control_mode/state Streaming
+2026-11-25T14:31:17-0600 projector-h801/sensor/e131_accepted_packets/state 138015
+2026-11-25T14:31:17-0600 projector-h801/sensor/e131_accepted_packets/state 138374
+2026-11-25T14:31:18-0600 projector-h801/select/control_mode/command Manual
+2026-11-25T14:31:18-0600 projector-h801/select/control_mode/state Manual
+2026-11-25T14:31:18-0600 projector-h801/fan/projector_motor/command OFF
+2026-11-25T14:31:18-0600 projector-h801/light/projector_rgb/command {"state":"OFF","transition":0}
+2026-11-25T14:31:18-0600 projector-h801/light/projector_white/command {"state":"OFF","transition":0}
+2026-11-25T14:31:18-0600 projector-h801/fan/projector_motor/state OFF
+2026-11-25T14:31:19-0600 projector-h801/light/projector_rgb/state {"color_mode":"rgb","state":"OFF","brightness":0,"color":{"r":15,"g":191,"b":253}}
+2026-11-25T14:31:19-0600 projector-h801/light/projector_white/state {"color_mode":"brightness","state":"OFF","brightness":0,"color":{}}
+```
+
+- The app published `select/control_mode/command Manual` and the firmware
+  reported `select/control_mode/state Manual` **before** any output OFF command
+  was published. The motor `OFF`, RGB `{"state":"OFF","transition":0}` and white
+  `{"state":"OFF","transition":0}` commands were then published in the same
+  second — far inside the existing 5 s barrier (previously this never happened
+  at all under the flood).
+- Reported-only semantics preserved: the OFF payloads use `transition:0`; the
+  firmware confirmed motor `OFF`, RGB `OFF` brightness 0, white `OFF`
+  brightness 0, mode `Manual`, `status online`.
+- **No stream override:** in Streaming the accepted-packet counter was
+  increasing (138015 → 138374). After the Manual switch it froze at **138474**
+  and was static across three samples over roughly 6 s, and still `138474` at
+  14:33:07 in the reconnect capture. The E1.31 sender could no longer drive the
+  output; the Manual/all-off state held. No universe was reconfigured.
+
+### Reconnect — no stale replay
+
+Evidence: `/home/void/bloodsucker-acceptance-backup/corrective/reconnect_capture.log`,
+`screen_after_reconnect.png`.
+
+Phone Wi-Fi was disabled for ~12 s (`svc wifi disable` at 14:32:06, re-enabled
+14:32:18) while a `projector-h801/#` capture ran, then the app was left ~45 s to
+reconnect. The capture contained **no `projector-h801/.../command` message** — no
+queued or stale command was replayed on reconnection. The app reconnected
+(`Connected to 192.168.88.14:1883`), rebuilt projector state from retained
+topics (Online • reported, mode `Manual`, motor/RGB/white off) and kept the
+controls correctly gated. The in-process reconnect-epoch / queued-command-drop
+path is also covered deterministically by `ProjectorControlIsolationTest`.
+
+### Limitations of this corrective run
+
+- No physical observation of light, motor or projector output was made; all
+  claims are MQTT telemetry, Android screenshots and ADB state.
+- The E1.31 sender identity was not inspected; only the firmware's own
+  accepted-packet counter was used to show the stream was active and then
+  stopped. No E1.31/LedFx configuration was read or changed.
+- UI interaction used coordinate taps on the Pixel 6 (1080x2400); the RGB colour
+  wheel is stateful, so one exploratory scroll changed the (disabled, unapplied)
+  colour-picker preview only — no colour command was published (`Apply colour`
+  stayed disabled in Streaming).
+- `uiautomator dump` still returns `null root node` on this ROM.
