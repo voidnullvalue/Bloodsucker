@@ -28,26 +28,27 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.bloodsucker.home.data.EsphomeLight
 import com.bloodsucker.home.data.HomeRepository
+import com.bloodsucker.home.data.ProjectorH801
 import com.bloodsucker.home.model.*
+import com.bloodsucker.home.ui.KasaColorWheelGeometry
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.*
-import kotlin.math.PI
-import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.sin
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); enableEdgeToEdge(); setContent { BloodsuckerTheme { App() } } }
@@ -59,6 +60,15 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
     fun setLevel(d: SmartDevice, value: Int) = repository.setLevel(d, value)
     fun geoPercent(d: SmartDevice, percent: Int) = repository.setEsphomePercent(d, percent)
     fun geoEffect(d: SmartDevice, effect: String) = repository.setEsphomeEffect(d, effect)
+    fun projectorRgbPower(on: Boolean) = repository.setProjectorRgbPower(on)
+    fun projectorRgbBrightness(brightness: Int) = repository.setProjectorRgbBrightness(brightness)
+    fun projectorRgbColor(red: Int, green: Int, blue: Int) = repository.setProjectorRgbColor(red, green, blue)
+    fun projectorWhitePower(on: Boolean) = repository.setProjectorWhitePower(on)
+    fun projectorWhiteBrightness(brightness: Int) = repository.setProjectorWhiteBrightness(brightness)
+    fun projectorMotorPower(on: Boolean) = repository.setProjectorMotorPower(on)
+    fun projectorMotorSpeed(speed: Int) = repository.setProjectorMotorSpeed(speed)
+    fun projectorMode(mode: ProjectorMode) = repository.setProjectorMode(mode)
+    fun projectorAllOff() = repository.projectorAllOff()
     fun wake(d: SmartDevice) = repository.wake(d)
     fun wledApi(d: SmartDevice, prefix: String, value: Int) = repository.wledApi(d, prefix, value)
     fun wledColor(d: SmartDevice, color: String) = repository.setWledColor(d, color)
@@ -93,7 +103,7 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
                 Tab.HOME -> HomeScreen(state, vm)
                 Tab.LIGHTS -> DeviceList(state.devices.filter { it.kind == DeviceKind.WLED || it.kind == DeviceKind.KASA || it.kind == DeviceKind.ESPHOME }, "No lights yet", vm, state.connection == ConnectionState.CONNECTED)
                 Tab.CLIMATE -> ClimateScreen(state, vm)
-                Tab.DEVICES -> DeviceList(state.devices.filter { it.kind in setOf(DeviceKind.SWITCH, DeviceKind.MATTER, DeviceKind.WAKE, DeviceKind.CONTROL) }, "No controllable devices yet", vm, state.connection == ConnectionState.CONNECTED)
+                Tab.DEVICES -> DeviceList(state.devices.filter { it.kind in setOf(DeviceKind.SWITCH, DeviceKind.MATTER, DeviceKind.WAKE, DeviceKind.CONTROL, DeviceKind.PROJECTOR) }, "No controllable devices yet", vm, state.connection == ConnectionState.CONNECTED)
                 Tab.SETTINGS -> SettingsScreen(state, vm)
             }
         }
@@ -146,7 +156,7 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
                     Spacer(Modifier.width(12.dp)); Column { Text(device.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold); Text(listOf(device.room, freshness(device)).filter(String::isNotBlank).joinToString(" • "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 IconButton({ vm.favorite(device) }) { Icon(if (device.favorite) Icons.Default.Star else Icons.Outlined.StarOutline, "Favorite", tint = if (device.favorite) MaterialTheme.colorScheme.tertiary else LocalContentColor.current) }
-                if (device.kind !in setOf(DeviceKind.MATTER, DeviceKind.CONTROL)) device.power?.let { checked ->
+                if (device.kind !in setOf(DeviceKind.MATTER, DeviceKind.CONTROL, DeviceKind.PROJECTOR)) device.power?.let { checked ->
                     Switch(checked = checked, onCheckedChange = { vm.setPower(device, it) }, enabled = if (device.kind == DeviceKind.ESPHOME) connected && device.online else true)
                 }
             }
@@ -176,6 +186,7 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
                     if (device.kind == DeviceKind.WLED) WledPanel(device, vm)
                     else if (device.kind == DeviceKind.KASA) KasaPanel(device, vm)
                     else if (device.kind == DeviceKind.ESPHOME) GeoLightPanel(device, vm, connected && device.online)
+                    else if (device.kind == DeviceKind.PROJECTOR) ProjectorPanel(device, vm)
                     else device.level?.let { current ->
                         Text("Fan speed", style = MaterialTheme.typography.labelLarge)
                         var slider by remember(current) { mutableFloatStateOf(current.toFloat()) }
@@ -307,51 +318,55 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
 }
 
 @Composable private fun KasaColorWheel(hue: Float, saturation: Float, brightness: Float, onChange: (Float, Float, Float) -> Unit) {
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val currentHue by rememberUpdatedState(hue)
+    val currentSaturation by rememberUpdatedState(saturation)
+    val currentBrightness by rememberUpdatedState(brightness)
+    val currentOnChange by rememberUpdatedState(onChange)
     fun select(position: Offset, pickerSize: IntSize) {
-        val diameter = minOf(pickerSize.width, pickerSize.height).toFloat()
-        if (diameter <= 0f) return
-        val center = Offset(pickerSize.width / 2f, pickerSize.height / 2f)
-        val outer = diameter / 2f
-        val ringWidth = diameter * .13f
-        val distance = (position - center).getDistance()
-        if (distance in (outer - ringWidth)..outer) {
-            val nextHue = ((atan2(position.y - center.y, position.x - center.x) * 180f / PI.toFloat()) + 90f + 360f) % 360f
-            onChange(nextHue, saturation, brightness)
-        } else {
-            val half = outer - ringWidth - diameter * .035f
-            val left = center.x - half
-            val top = center.y - half
-            if (position.x in left..(left + half * 2f) && position.y in top..(top + half * 2f)) {
-                onChange(hue, ((position.x - left) / (half * 2f) * 100f).coerceIn(0f, 100f), (100f - (position.y - top) / (half * 2f) * 100f).coerceIn(0f, 100f))
-            }
-        }
+        KasaColorWheelGeometry.select(position, pickerSize.width, pickerSize.height, currentHue, currentSaturation, currentBrightness)
+            ?.let { (nextHue, nextSaturation, nextBrightness) -> currentOnChange(nextHue, nextSaturation, nextBrightness) }
     }
-    Canvas(
-        Modifier.fillMaxWidth().aspectRatio(1f).pointerInput(hue, saturation, brightness) {
-            detectTapGestures { select(it, size) }
-        }.pointerInput(hue, saturation, brightness) {
-            detectDragGestures(onDragStart = { select(it, size) }) { change, _ -> select(change.position, size); change.consume() }
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // The card can be as wide as the dp viewport on a high-density phone and
+        // LazyColumn items have unbounded height, so bound the wheel by the card
+        // width, any finite parent height, the usable screen height and a 240dp cap.
+        val wheelSize = KasaColorWheelGeometry.wheelDiameterDp(
+            availableWidthDp = maxWidth.value,
+            availableHeightDp = if (maxHeight.value.isFinite()) maxHeight.value else Float.POSITIVE_INFINITY,
+            screenHeightDp = screenHeightDp.toFloat(),
+        ).dp
+        Canvas(
+            Modifier.size(wheelSize).pointerInput(Unit) {
+                detectTapGestures { select(it, size) }
+            }.pointerInput(Unit) {
+                detectDragGestures(onDragStart = { select(it, size) }) { change, _ -> select(change.position, size); change.consume() }
+            }
+        ) {
+            val diameter = minOf(size.width, size.height)
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val ringRadius = KasaColorWheelGeometry.ringCenterRadius(diameter)
+            val ringWidth = KasaColorWheelGeometry.ringWidth(diameter)
+            val ringTopLeft = Offset(center.x - ringRadius, center.y - ringRadius)
+            val ringSize = Size(ringRadius * 2f, ringRadius * 2f)
+            repeat(KasaColorWheelGeometry.HUE_RING_STEPS) { step ->
+                val colorHue = step * 2f
+                drawArc(Color.hsv(colorHue, 1f, 1f), KasaColorWheelGeometry.arcStartDegrees(colorHue), KasaColorWheelGeometry.HUE_RING_STEP_DEGREES, false, ringTopLeft, ringSize, style = Stroke(ringWidth))
+            }
+            val half = KasaColorWheelGeometry.fieldHalf(diameter)
+            val topLeft = Offset(center.x - half, center.y - half)
+            val fieldSize = Size(half * 2f, half * 2f)
+            drawRect(Brush.horizontalGradient(listOf(Color.White, Color.hsv(hue, 1f, 1f)), startX = topLeft.x, endX = topLeft.x + fieldSize.width), topLeft, fieldSize)
+            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = topLeft.y, endY = topLeft.y + fieldSize.height), topLeft, fieldSize)
+            val hueAngle = KasaColorWheelGeometry.markerRadians(hue)
+            val ringMarker = Offset(center.x + cos(hueAngle) * ringRadius, center.y + sin(hueAngle) * ringRadius)
+            drawCircle(Color.White, ringWidth * KasaColorWheelGeometry.RING_MARKER_RADIUS_FRACTION, ringMarker, style = Stroke(ringWidth * KasaColorWheelGeometry.RING_MARKER_STROKE_FRACTION))
+            val marker = KasaColorWheelGeometry.fieldMarker(topLeft, fieldSize.width, saturation, brightness)
+            val fieldMarkerRadius = minOf(9.dp.toPx(), diameter * .05f).coerceAtLeast(2.dp.toPx())
+            val fieldMarkerStroke = minOf(3.dp.toPx(), diameter * .018f).coerceAtLeast(1.dp.toPx())
+            drawCircle(Color.White, fieldMarkerRadius, marker, style = Stroke(fieldMarkerStroke))
+            drawCircle(Color.Black, (fieldMarkerRadius * 4f / 3f).coerceAtMost(12.dp.toPx()), marker, style = Stroke((fieldMarkerStroke / 3f).coerceAtLeast(1.dp.toPx())))
         }
-    ) {
-        val diameter = minOf(size.width, size.height)
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val outer = diameter / 2f
-        val ringWidth = diameter * .13f
-        repeat(180) { step ->
-            val colorHue = step * 2f
-            drawArc(Color.hsv(colorHue, 1f, 1f), colorHue - 90f, 2.5f, false, Offset(center.x - outer, center.y - outer), Size(diameter, diameter), style = Stroke(ringWidth))
-        }
-        val half = outer - ringWidth - diameter * .035f
-        val topLeft = Offset(center.x - half, center.y - half)
-        val fieldSize = Size(half * 2f, half * 2f)
-        drawRect(Brush.horizontalGradient(listOf(Color.White, Color.hsv(hue, 1f, 1f)), startX = topLeft.x, endX = topLeft.x + fieldSize.width), topLeft, fieldSize)
-        drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = topLeft.y, endY = topLeft.y + fieldSize.height), topLeft, fieldSize)
-        val hueAngle = (hue - 90f) * PI.toFloat() / 180f
-        val ringMarker = Offset(center.x + cos(hueAngle) * (outer - ringWidth / 2f), center.y + sin(hueAngle) * (outer - ringWidth / 2f))
-        drawCircle(Color.White, ringWidth * .22f, ringMarker, style = Stroke(ringWidth * .12f))
-        val marker = Offset(topLeft.x + saturation / 100f * fieldSize.width, topLeft.y + (1f - brightness / 100f) * fieldSize.height)
-        drawCircle(Color.White, 9.dp.toPx(), marker, style = Stroke(3.dp.toPx()))
-        drawCircle(Color.Black, 12.dp.toPx(), marker, style = Stroke(1.dp.toPx()))
     }
 }
 
@@ -389,6 +404,182 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
     }
     Spacer(Modifier.height(6.dp))
     Text(if (device.online) "Online" else "Offline", style = MaterialTheme.typography.labelSmall, color = if (device.online) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error)
+}
+
+@Composable private fun ProjectorPanel(device: SmartDevice, vm: MainViewModel) {
+    val appState by vm.state.collectAsStateWithLifecycle()
+    val projector = device.projector ?: ProjectorState()
+    val available = device.explicitAvailability && device.online
+    val enabled = appState.connection == ConnectionState.CONNECTED && available
+    val pending = appState.projectorAllOffPending
+    // Mode switching and all-off stay reachable; RGB/white/motor commands are Manual only.
+    val manualControlsEnabled = enabled && !pending && projector.mode == ProjectorMode.MANUAL
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("H801 projector", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.weight(1f))
+            Text(
+                when {
+                    !device.explicitAvailability -> "Waiting for availability"
+                    device.online -> "Online • reported"
+                    else -> "Offline"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (available) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+            )
+        }
+        Text("Mode", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ProjectorMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = projector.mode == mode,
+                    onClick = { vm.projectorMode(mode) },
+                    enabled = enabled && !pending,
+                    label = { Text(mode.wireValue) }
+                )
+            }
+        }
+        Text("Owner: ${ProjectorH801.owner(projector.mode)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (projector.mode != ProjectorMode.MANUAL) {
+            Text(
+                if (projector.mode == null) "RGB, white and motor controls are disabled until the mode is reported."
+                else "RGB, white and motor controls are disabled while Streaming.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        ProjectorLightControls("RGB light", projector.rgb, manualControlsEnabled, vm::projectorRgbPower, vm::projectorRgbBrightness)
+        ProjectorColorPicker(projector.rgb, manualControlsEnabled, vm::projectorRgbColor)
+        ProjectorLightControls("White light", projector.white, manualControlsEnabled, vm::projectorWhitePower, vm::projectorWhiteBrightness)
+        ProjectorMotorControls(projector, manualControlsEnabled, vm::projectorMotorPower, vm::projectorMotorSpeed)
+        Button(
+            onClick = vm::projectorAllOff,
+            enabled = enabled && !pending,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.PowerSettingsNew, null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (pending) "Waiting for Manual mode…" else "All off (Motor + lights)")
+        }
+        Text(
+            "All off sends a native Manual command, waits for the firmware to report Manual, then stops the motor and both lights. LedFx's three independent E1.31 universes are not changed.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable private fun ProjectorLightControls(
+    title: String,
+    light: ProjectorLight,
+    enabled: Boolean,
+    onPower: (Boolean) -> Unit,
+    onBrightness: (Int) -> Unit
+) {
+    Text(title, style = MaterialTheme.typography.labelLarge)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            when (light.power) { true -> "Reported on"; false -> "Reported off"; null -> "Power not reported" },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.weight(1f))
+        FilledTonalButton({ onPower(true) }, enabled = enabled) { Text("On") }
+        Spacer(Modifier.width(8.dp))
+        FilledTonalButton({ onPower(false) }, enabled = enabled) { Text("Off") }
+    }
+    val reported = light.brightness
+    var moved by remember(reported) { mutableStateOf(false) }
+    var brightness by remember(reported) { mutableFloatStateOf((reported ?: 0).toFloat()) }
+    Text(
+        if (reported != null || moved) "Brightness ${brightness.roundToInt()} / 255" else "Brightness not reported",
+        style = MaterialTheme.typography.labelLarge
+    )
+    Slider(
+        brightness,
+        { moved = true; brightness = it },
+        onValueChangeFinished = { onBrightness(brightness.roundToInt()) },
+        valueRange = 0f..255f,
+        enabled = enabled
+    )
+}
+
+@Composable private fun ProjectorColorPicker(
+    light: ProjectorLight,
+    enabled: Boolean,
+    onColor: (Int, Int, Int) -> Unit
+) {
+    val reported = light.color
+    val initial = remember(reported) {
+        val color = reported ?: RgbColor(255, 255, 255)
+        FloatArray(3).also { android.graphics.Color.colorToHSV(android.graphics.Color.rgb(color.red, color.green, color.blue), it) }
+    }
+    // android.graphics.Color.colorToHSV returns saturation/value in 0..1, while
+    // KasaColorWheel expects and reports 0..100. Keep the wheel state as percent
+    // and convert only when building a Color or RGB triple.
+    var hue by remember(reported) { mutableFloatStateOf(initial[0]) }
+    var saturation by remember(reported) { mutableFloatStateOf(initial[1] * 100f) }
+    var value by remember(reported) { mutableFloatStateOf(if (reported == null) 100f else initial[2] * 100f) }
+    val saturationFraction = (saturation / 100f).coerceIn(0f, 1f)
+    val valueFraction = (value / 100f).coerceIn(0f, 1f)
+    val preview = Color.hsv(hue, saturationFraction, valueFraction)
+    val rgb = android.graphics.Color.HSVToColor(floatArrayOf(hue, saturationFraction, valueFraction))
+    val red = android.graphics.Color.red(rgb)
+    val green = android.graphics.Color.green(rgb)
+    val blue = android.graphics.Color.blue(rgb)
+    Text("RGB colour", style = MaterialTheme.typography.labelLarge)
+    Text(
+        reported?.toHex() ?: "Colour not reported",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    KasaColorWheel(hue, saturation, value) { nextHue, nextSaturation, nextValue ->
+        hue = nextHue; saturation = nextSaturation; value = nextValue
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.size(36.dp).background(preview, RoundedCornerShape(10.dp)))
+        Text("#%02X%02X%02X".format(red, green, blue), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        Button({ onColor(red, green, blue) }, enabled = enabled) { Text("Apply colour") }
+    }
+}
+
+@Composable private fun ProjectorMotorControls(
+    projector: ProjectorState,
+    enabled: Boolean,
+    onPower: (Boolean) -> Unit,
+    onSpeed: (Int) -> Unit
+) {
+    Text("Motor", style = MaterialTheme.typography.labelLarge)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            when (projector.motorPower) { true -> "Reported on"; false -> "Reported off"; null -> "Power not reported" },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.weight(1f))
+        FilledTonalButton({ onPower(true) }, enabled = enabled) { Text("On") }
+        Spacer(Modifier.width(8.dp))
+        FilledTonalButton({ onPower(false) }, enabled = enabled) { Text("Off") }
+    }
+    val reported = projector.motorSpeed
+    var moved by remember(reported) { mutableStateOf(false) }
+    var speed by remember(reported) { mutableFloatStateOf((reported ?: 1).coerceIn(1, 100).toFloat()) }
+    Text(
+        when {
+            reported == 0 -> "Speed 0 • motor off"
+            reported != null || moved -> "Speed ${speed.roundToInt()} / 100"
+            else -> "Speed not reported"
+        },
+        style = MaterialTheme.typography.labelLarge
+    )
+    Slider(
+        speed,
+        { moved = true; speed = it },
+        onValueChangeFinished = { onSpeed(speed.roundToInt()) },
+        valueRange = 1f..100f,
+        enabled = enabled
+    )
 }
 
 @Composable private fun WledSlider(label: String, initial: Int, send: (Int) -> Unit) {
@@ -434,7 +625,7 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
 private fun connectionText(s: AppState) = when (s.connection) { ConnectionState.CONNECTED -> "Connected to ${s.brokerUri.removePrefix("tcp://").removePrefix("ssl://")}"; ConnectionState.CONNECTING -> "Connecting…"; ConnectionState.DISCONNECTED -> "Offline" }
 private fun connectionColor(s: ConnectionState) = when (s) { ConnectionState.CONNECTED -> Color(0xFF238636); ConnectionState.CONNECTING -> Color(0xFFE09F00); ConnectionState.DISCONNECTED -> Color(0xFFC53D3D) }
 private fun freshness(d: SmartDevice): String { if (!d.online) return "Offline"; if (d.lastSeen <= 0L) return "Last seen unknown"; val mins = (System.currentTimeMillis() - d.lastSeen) / 60_000; return when { mins < 1 -> "Just now"; mins < 60 -> "$mins min ago"; else -> "Stale" } }
-private fun kindIcon(k: DeviceKind) = when (k) { DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME -> Icons.Outlined.Lightbulb; DeviceKind.GOVEE -> Icons.Outlined.Thermostat; DeviceKind.MATTER -> Icons.Outlined.Air; DeviceKind.SWITCH -> Icons.Outlined.ToggleOn; DeviceKind.WEATHER -> Icons.Outlined.WbSunny; DeviceKind.SENSOR -> Icons.Outlined.Sensors; DeviceKind.WAKE -> Icons.Outlined.Computer; DeviceKind.CONTROL -> Icons.Outlined.Tune }
-private fun kindColor(k: DeviceKind) = when (k) { DeviceKind.WLED -> Color(0xFFFF8A34); DeviceKind.KASA -> Color(0xFFFF8A34); DeviceKind.ESPHOME -> Color(0xFFF59E0B); DeviceKind.GOVEE -> Color(0xFF0D9488); DeviceKind.MATTER -> Color(0xFF7C3AED); DeviceKind.SWITCH -> Color(0xFF2563EB); DeviceKind.WEATHER -> Color(0xFFE9A700); DeviceKind.SENSOR -> Color(0xFF0891B2); DeviceKind.WAKE -> Color(0xFF475569); DeviceKind.CONTROL -> Color(0xFFDB2777) }
+private fun kindIcon(k: DeviceKind) = when (k) { DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME -> Icons.Outlined.Lightbulb; DeviceKind.PROJECTOR -> Icons.Outlined.Videocam; DeviceKind.GOVEE -> Icons.Outlined.Thermostat; DeviceKind.MATTER -> Icons.Outlined.Air; DeviceKind.SWITCH -> Icons.Outlined.ToggleOn; DeviceKind.WEATHER -> Icons.Outlined.WbSunny; DeviceKind.SENSOR -> Icons.Outlined.Sensors; DeviceKind.WAKE -> Icons.Outlined.Computer; DeviceKind.CONTROL -> Icons.Outlined.Tune }
+private fun kindColor(k: DeviceKind) = when (k) { DeviceKind.WLED -> Color(0xFFFF8A34); DeviceKind.KASA -> Color(0xFFFF8A34); DeviceKind.ESPHOME -> Color(0xFFF59E0B); DeviceKind.PROJECTOR -> Color(0xFF7C3AED); DeviceKind.GOVEE -> Color(0xFF0D9488); DeviceKind.MATTER -> Color(0xFF7C3AED); DeviceKind.SWITCH -> Color(0xFF2563EB); DeviceKind.WEATHER -> Color(0xFFE9A700); DeviceKind.SENSOR -> Color(0xFF0891B2); DeviceKind.WAKE -> Color(0xFF475569); DeviceKind.CONTROL -> Color(0xFFDB2777) }
 
 @Composable private fun BloodsuckerTheme(content: @Composable () -> Unit) { val dark = androidx.compose.foundation.isSystemInDarkTheme(); MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFFFB77B), secondary = Color(0xFF6DD6CA)) else lightColorScheme(primary = Color(0xFF8B3F00), secondary = Color(0xFF006B62), background = Color(0xFFFFF8F4)), typography = Typography(), content = content) }

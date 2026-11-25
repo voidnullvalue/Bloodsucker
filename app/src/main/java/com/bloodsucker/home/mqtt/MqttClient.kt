@@ -1,5 +1,7 @@
 package com.bloodsucker.home.mqtt
 
+import com.bloodsucker.home.data.EsphomeLight
+import com.bloodsucker.home.data.ProjectorH801
 import kotlinx.coroutines.*
 import android.util.Log
 import java.io.*
@@ -52,7 +54,18 @@ class MqttClient(
                     val connType = input.readUnsignedByte(); val connLen = readRemaining(input)
                     val conn = ByteArray(connLen); input.readFully(conn)
                     if (connType shr 4 != 2 || conn.size < 2 || conn[1].toInt() != 0) throw IOException("Broker rejected connection")
-                    onState(true, null); subscribe(out, "#"); backoff = 1_000L
+                    onState(true, null)
+                    // Ask for the authoritative retained snapshots of the explicit
+                    // native devices before the wildcard. A large or flooded '#'
+                    // replay can otherwise delay or hide them even though the broker
+                    // has retained state. Keep the wildcard for future/unknown
+                    // discovery and existing semantics. Reconnect re-runs this exact
+                    // priority sequence on the new socket.
+                    subscribe(out, EsphomeLight.STATE_TOPIC)
+                    subscribe(out, EsphomeLight.AVAILABILITY_TOPIC)
+                    ProjectorH801.prioritySubscriptions.forEach { subscribe(out, it) }
+                    subscribe(out, "#")
+                    backoff = 1_000L
                     while (isActive && running) {
                         try { readPacket(input) }
                         catch (_: SocketTimeoutException) { writePacket(out, 0xC0, byteArrayOf()) }

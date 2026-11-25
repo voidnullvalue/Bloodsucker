@@ -3,17 +3,8 @@
 A native Material 3 smart-home client for the MQTT broker at
 `tcp://192.168.88.14:1883`. It continuously discovers WLED lights, locally
 bridged TP-Link Kasa/KL125 lights, Govee BLE sensors, weather, Matter endpoints,
-gateway switches, Wake-on-LAN devices, and the explicit ESPHome Geo Lamp.
-
-## Development model
-
-Bloodsucker is developed using a **cathedral model**: the public repository is
-source and release distribution, not a collaborative development forum.
-Development happens directly on `main` under the maintainer's control.
-
-External pull requests, issues, feature requests, and support requests are not
-accepted. Fork the project freely under the GPLv3 and adapt it to your own
-installation.
+gateway switches, Wake-on-LAN devices, the explicit ESPHome Geo Lamp, and the
+explicit H801 projector.
 
 ## Build
 
@@ -23,9 +14,79 @@ installation.
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
+Current development version: **0.1.13** (version code 14).
+
 The broker URI can be changed from Settings. The app currently connects while
 its process is alive, rebuilds its state from retained messages, and stores its
 installation ID, aliases, rooms, and favorites in local preferences.
+
+On every new connection or reconnect the app subscribes to the Geo Lamp's exact
+retained state (`geo-lamp/light/state`) and availability (`geo-lamp/status`)
+topics and then the H801 projector's exact state/availability topics before it
+subscribes to the wildcard `#`. This makes the authoritative snapshots arrive
+even when the large wildcard retained replay is flooded or omits later
+messages. The wildcard remains subscribed for future/unknown discovery, and the
+existing state, availability, and command semantics are unchanged.
+
+## Version notes
+
+### 0.1.13 (version code 14)
+
+- Adds the native MQTT H801 projector as one explicit typed device. RGB and
+  white lights, the motor, and the control mode are independent reported
+  channels; the panel shows the firmware-reported mode and the current owner
+  (this app through the native ESPHome firmware in Manual, or the LedFx/E1.31
+  stream). The RGB colour picker sends an explicit RGB command without any
+  gamma conversion.
+- Projector state is reported-only. A publish never invents power, brightness,
+  colour, speed, or mode. Partial/invalid JSON fields preserve the previous
+  value, availability is independent from state, and commands require both
+  projector availability and mode newly observed on the current connection,
+  not a stale UI/reconnect snapshot. RGB, white, and motor controls require a
+  freshly reported Manual mode; mode switching and all-off remain available
+  while Streaming or while the mode is unknown.
+- Projector commands are serialized in one worker. Slider channels coalesce to
+  the newest value, and every queued command is discarded when the connection
+  changes or when all-off starts, so stale commands are never replayed.
+- All off is a safe serialized sequence: publish `Manual`, wait for the
+  firmware to report `Manual` (or abort without sending OFF commands), then send
+  motor OFF and both lights OFF. The app never assumes the OFF state locally.
+- The H801 device and its exact topics are excluded from gateway/control
+  duplicates, and command topics are recognized but never treated as state or
+  replayed. The three independent LedFx E1.31 universes `1`, `2`, and `3` are
+  preserved; the app only sends native MQTT commands to the firmware.
+- Adds parser, command-safety, coalescing, reconnect, availability, dedup and
+  regression coverage for the projector, plus priority-subscription wire tests.
+
+### 0.1.12 (version code 13)
+
+- Restores the Kasa KL125 color wheel that shipped in the installed 0.1.11
+  build as `KasaColorWheel` in the Kasa panel, then makes it responsive. The
+  picker is capped at 240dp and additionally bounded by the card width, any
+  finite parent height and 32% of the usable screen height, so the wide Pixel 6
+  dp viewport and compact landscape layouts no longer produce an oversized,
+  clipped wheel. The brightness and color-temperature sliders, the
+  `Apply color` action and the four light preset buttons are unchanged.
+- The hue ring (0.13 of the diameter, drawn as 180 two degree arcs) is inset by
+  half its stroke, so the stroke, marker and hit-test band all share the same
+  centre line and stay inside the canvas. The saturation/brightness square is
+  sized by its diagonal so all four corners remain clear of the ring while the
+  full 0..100 saturation and 0..100 brightness ranges stay selectable.
+- Pointer input uses stable keys with `rememberUpdatedState`, so a drag updates
+  the local preview without restarting or cancelling the gesture. The whole
+  Kasa panel remains in the scrolling device card, with lower controls reachable
+  below the bounded wheel.
+- The wheel's geometry and layout policy live in the pure
+  `KasaColorWheelGeometry` helper so they can be unit tested on the JVM;
+  constants, bounds, corner clearance, hit/marker consistency, and narrow
+  portrait, wide 294-density Pixel and landscape sizing are covered by
+  `KasaColorWheelGeometryTest`.
+
+### 0.1.6 (version code 7)
+
+- Baseline for this tree: WLED, Kasa, Govee, weather, Matter, gateway switch,
+  Wake-on-LAN and ESPHome Geo Lamp discovery over MQTT, plus the retained
+  Geo Lamp subscription fix already described above.
 
 ## Geo Lamp ESPHome contract
 
@@ -72,3 +133,45 @@ lamp is offline or the broker is disconnected.
 
 Gateway snapshots that duplicate any exact Geo Lamp topic are excluded, so the
 gateway cannot shadow the native device or expose a generic write path for it.
+
+
+## H801 projector MQTT contract
+
+The projector is one typed device (`projector:h801`) built only from the exact
+contract below. It is not an ESPHome light and is never inferred from another
+light-shaped topic. The firmware boots in `Manual` with its outputs off; native
+commands interrupt E1.31 output, and motor minimum/boost/smoothing are handled
+entirely in firmware.
+
+| Purpose | Topic | Payload |
+| --- | --- | --- |
+| RGB state | `projector-h801/light/projector_rgb/state` | JSON `state`/`brightness`/`color` |
+| RGB command | `projector-h801/light/projector_rgb/command` | JSON, not retained |
+| White state | `projector-h801/light/projector_white/state` | JSON `state`/`brightness` |
+| White command | `projector-h801/light/projector_white/command` | JSON, not retained |
+| Motor state | `projector-h801/fan/projector_motor/state` | `ON`/`OFF` (JSON also accepted) |
+| Motor command | `projector-h801/fan/projector_motor/command` | plain `ON`/`OFF` |
+| Speed state | `projector-h801/fan/projector_motor/speed_level/state` | `1..100` or JSON `speed_level` |
+| Speed command | `projector-h801/fan/projector_motor/speed_level/command` | number `1..100` |
+| Mode state | `projector-h801/select/control_mode/state` | `Manual` or `Streaming` |
+| Mode command | `projector-h801/select/control_mode/command` | `Manual` or `Streaming` |
+| Availability | `projector-h801/status` | `online` or `offline` |
+
+RGB/white state accepts only `state` (`ON`/`OFF`), `brightness` (JSON integer
+`0..255`), and RGB `color` (`r`, `g`, `b` JSON integers `0..255`). Invalid,
+missing, or partial fields preserve the previous value. A speed of `0` is
+reported as the motor being off; speed commands are only ever `1..100` and
+Motor OFF is the separate motor command. Commands are minimal JSON (or the
+documented mode/number text), are published QoS 0 without the retain flag, and
+are never replayed after a reconnect.
+
+All off is serialized: it publishes `Manual`, waits for a Manual report observed
+on the current connection (or a current, freshly reported already-Manual state);
+a timeout aborts and sends no OFF commands. It then sends plain motor `OFF` and
+both lights `{"state":"OFF","transition":0}` so the shutdown is immediate. A
+cached Manual value from before a reconnect cannot satisfy the barrier. Slider
+commands are coalesced and all older queued commands are dropped when all-off
+starts or the connection changes. The app does not optimistically update
+projector state. The three independent LedFx universes `1`, `2`, and `3` are
+preserved; all-off only uses native firmware commands and never reconfigures
+E1.31.

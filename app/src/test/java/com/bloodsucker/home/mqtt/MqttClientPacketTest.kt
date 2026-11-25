@@ -24,7 +24,7 @@ class MqttClientPacketTest {
         // The live retained ble/_inventory snapshot is 1,051,781 bytes.
         val body = ByteArray(1_051_781)
         val input = DataInputStream(ByteArrayInputStream(packet(0x30, body) + byteArrayOf(0xD0.toByte(), 0)))
-        val client = MqttClient(CoroutineScope(Dispatchers.Unconfined), { _: Boolean, _: String? -> }, { _, _, _ -> })
+        val client = MqttClient(CoroutineScope(Dispatchers.Unconfined), { _, _ -> }, { _, _, _ -> })
 
         val readPacket = MqttClient::class.java.getDeclaredMethod("readPacket", DataInputStream::class.java)
             .apply { isAccessible = true }

@@ -6,6 +6,7 @@ import com.bloodsucker.home.discovery.TopicDiscovery
 import com.bloodsucker.home.model.*
 import com.bloodsucker.home.mqtt.MqttClient
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
 import java.util.UUID
@@ -59,7 +60,11 @@ class HomeRepository internal constructor(
     private val gatewayFetch: () -> List<SmartDevice>,
     private val wledFetch: (String) -> WledMetadata,
     autoStart: Boolean = true,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val projectorDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val projectorCoalesceWindowMs: Long = 120L,
+    private val projectorBarrierTimeoutMs: Long = 5_000L,
+    private val projectorPublishTimeoutMs: Long = 2_000L
 ) {
     constructor(context: Context) : this(
         AndroidHomePreferences(context.applicationContext.getSharedPreferences("bloodsucker", Context.MODE_PRIVATE)),
@@ -78,13 +83,30 @@ class HomeRepository internal constructor(
     private val geoRevision = AtomicLong(0)
     private val connectionEpoch = AtomicLong(0)
     @Volatile private var geoOfflineEpoch = -1L
+    @Volatile private var projectorOfflineEpoch = -1L
+    // Commands may only use projector availability and mode observed on the
+    // current MQTT connection; reconnect never authorizes from stale state.
+    @Volatile private var projectorAvailabilityEpoch = -1L
+    @Volatile private var projectorModeEpoch = -1L
     // Serializes the Geo optimistic command guard/commit with authoritative MQTT
     // merges, offline-epoch bookkeeping and connection transitions. Reentrant so
     // synchronous fake/legacy completions can run inside the enqueue call.
     private val stateLock = Any()
     @Volatile internal var geoCompletionCheckHook: (() -> Unit)? = null
 
+    // Projector commands are reported-only: they are serialized in one worker
+    // and never write device state. Slider keys coalesce to the newest value,
+    // all-off invalidates every older command, and a disconnect drops the queue.
+    private val projectorQueueLock = Any()
+    private val projectorQueue = ArrayDeque<ProjectorQueuedCommand>()
+    private val projectorWake = Channel<Unit>(Channel.CONFLATED)
+    private val projectorGeneration = AtomicLong(0)
+    private val projectorCoalesceToken = AtomicLong(0)
+    private val projectorCoalesceTokens = mutableMapOf<String, Long>()
+    @Volatile private var projectorAllOffPending = false
+
     init {
+        scope.launch(projectorDispatcher) { projectorCommandLoop() }
         if (autoStart) {
             connect()
             scope.launch(Dispatchers.IO) { while (isActive) { loadGatewayControls(); delay(30_000) } }
@@ -143,6 +165,47 @@ class HomeRepository internal constructor(
         val payload = EsphomeLight.effectPayload(effect) ?: return false
         return publishGeoCommand(payload) { it.copy(effect = effect, power = true) }
     }
+
+    fun setProjectorRgbPower(on: Boolean): Boolean =
+        enqueueProjectorCommand(ProjectorH801.RGB_COMMAND_TOPIC, ProjectorH801.rgbPowerCommand(on))
+    fun setProjectorRgbBrightness(brightness: Int): Boolean {
+        val payload = ProjectorH801.rgbBrightnessCommand(brightness)
+            ?: return projectorInvalid("Projector RGB brightness must be 0..255.")
+        return enqueueProjectorCommand(ProjectorH801.RGB_COMMAND_TOPIC, payload, coalesceKey = "projector:rgb:brightness")
+    }
+    fun setProjectorRgbColor(red: Int, green: Int, blue: Int): Boolean {
+        val payload = ProjectorH801.rgbColorCommand(red, green, blue)
+            ?: return projectorInvalid("Projector RGB colour channels must be 0..255.")
+        return enqueueProjectorCommand(ProjectorH801.RGB_COMMAND_TOPIC, payload)
+    }
+    fun setProjectorWhitePower(on: Boolean): Boolean =
+        enqueueProjectorCommand(ProjectorH801.WHITE_COMMAND_TOPIC, ProjectorH801.whitePowerCommand(on))
+    fun setProjectorWhiteBrightness(brightness: Int): Boolean {
+        val payload = ProjectorH801.whiteBrightnessCommand(brightness)
+            ?: return projectorInvalid("Projector white brightness must be 0..255.")
+        return enqueueProjectorCommand(ProjectorH801.WHITE_COMMAND_TOPIC, payload, coalesceKey = "projector:white:brightness")
+    }
+    fun setProjectorMotorPower(on: Boolean): Boolean =
+        enqueueProjectorCommand(ProjectorH801.MOTOR_COMMAND_TOPIC, ProjectorH801.motorPowerCommand(on))
+    fun setProjectorMotorSpeed(speed: Int): Boolean {
+        // The firmware maps speed 0 to motor OFF; the speed command itself is
+        // only ever a valid 1..100 level.
+        if (speed == 0) return setProjectorMotorPower(false)
+        val payload = ProjectorH801.motorSpeedCommand(speed)
+            ?: return projectorInvalid("Projector motor speed must be 1..100, or 0 for OFF.")
+        return enqueueProjectorCommand(ProjectorH801.MOTOR_SPEED_COMMAND_TOPIC, payload, coalesceKey = "projector:motor:speed")
+    }
+    fun setProjectorMode(mode: ProjectorMode): Boolean =
+        enqueueProjectorCommand(ProjectorH801.MODE_COMMAND_TOPIC, ProjectorH801.modeCommand(mode), manualOnly = false)
+
+    /**
+     * Serialized all-off: switch to Manual, wait for the firmware to report
+     * Manual, then stop the motor and both native lights. No OFF command is sent
+     * before the barrier confirms, and every command queued before this call is
+     * discarded as stale. LedFx/E1.31 configuration is never modified.
+     */
+    fun projectorAllOff(): Boolean = enqueueProjectorAllOff()
+
     fun wake(device: SmartDevice) = if (device.kind == DeviceKind.WAKE) publishValidated("wol/${device.key.substringAfter(':')}/", "wake") else false
     fun setWledColor(device: SmartDevice, color: String): Boolean {
         val normalized = color.trim().uppercase().let { if (it.startsWith('#')) it else "#$it" }
@@ -162,10 +225,10 @@ class HomeRepository internal constructor(
         return value.takeIf { it in range }?.let { publishValidated("${wledTopic(device)}/api", "$prefix=$it") } ?: false
     }
     fun setGeneric(device: SmartDevice, value: String): Boolean =
-        if (device.kind == DeviceKind.CONTROL && device.stateTopic !in EsphomeLight.topics) sendGatewayControl(device, value) else false
+        if (device.kind == DeviceKind.CONTROL && device.stateTopic !in EsphomeLight.topics && device.stateTopic !in ProjectorH801.topics) sendGatewayControl(device, value) else false
 
     private fun sendGatewayControl(device: SmartDevice, value: String): Boolean {
-        if (device.stateTopic.isBlank() || device.stateTopic in EsphomeLight.topics) return false
+        if (device.stateTopic.isBlank() || device.stateTopic in EsphomeLight.topics || device.stateTopic in ProjectorH801.topics) return false
         scope.launch(Dispatchers.IO) {
             val sent = GatewayControls.send(device.stateTopic, value)
             mutable.update { it.copy(lastError = if (sent) null else "Gateway rejected ${device.name} control") }
@@ -174,7 +237,7 @@ class HomeRepository internal constructor(
         return true
     }
     internal fun loadGatewayControls() {
-        val controls = gatewayFetch().filterNot { it.isGeoGatewayDuplicate() }
+        val controls = gatewayFetch().filterNot { it.isNativeGatewayDuplicate() }
         if (controls.isEmpty()) return
         mutable.update { current ->
             val keys = controls.mapTo(mutableSetOf()) { it.key }
@@ -186,9 +249,11 @@ class HomeRepository internal constructor(
         }
         controls.filter { it.kind == DeviceKind.WLED }.forEach { loadWledMetadata(it.key.substringAfter(':')) }
     }
-    private fun SmartDevice.isGeoGatewayDuplicate(): Boolean =
-        key == EsphomeLight.KEY || kind == DeviceKind.ESPHOME || stateTopic in EsphomeLight.topics ||
-            key.removePrefix("control:") in EsphomeLight.topics
+    private fun SmartDevice.isNativeGatewayDuplicate(): Boolean =
+        key == EsphomeLight.KEY || key == ProjectorH801.KEY ||
+            kind == DeviceKind.ESPHOME || kind == DeviceKind.PROJECTOR ||
+            stateTopic in EsphomeLight.topics || stateTopic in ProjectorH801.topics ||
+            key.removePrefix("control:") in EsphomeLight.topics || key.removePrefix("control:") in ProjectorH801.topics
     private fun wledTopic(device: SmartDevice) = wledMqttTopic(device.key)
     private fun matterCommand(device: SmartDevice, command: Int): Boolean {
         val parts = device.key.removePrefix("matter:").split(':').mapNotNull(String::toIntOrNull); if (parts != listOf(1, 1)) return false
@@ -231,7 +296,192 @@ class HomeRepository internal constructor(
             return accepted
         }
     }
+    private fun projectorInvalid(message: String): Boolean {
+        projectorError(message)
+        return false
+    }
+
+    private fun projectorError(message: String) {
+        mutable.update { it.copy(lastError = message) }
+    }
+
+    private fun projectorDevice(): SmartDevice? =
+        state.value.devices.firstOrNull { ProjectorH801.isProjectorDevice(it) }
+
+    /** Availability must be freshly observed on this connection, never carried over a reconnect. */
+    private fun projectorAvailable(): Boolean {
+        if (state.value.connection != ConnectionState.CONNECTED) {
+            projectorError("Projector control was not sent while the broker is disconnected.")
+            return false
+        }
+        val device = projectorDevice()
+        if (device == null || !device.explicitAvailability || !device.online) {
+            projectorError("Projector control was not sent until its availability reports online.")
+            return false
+        }
+        if (projectorAvailabilityEpoch != connectionEpoch.get()) {
+            projectorError("Projector control was not sent until its availability is reported on this connection.")
+            return false
+        }
+        return true
+    }
+
+    /** Normal RGB/white/motor controls require a freshly reported Manual mode. */
+    private fun projectorManualReady(): Boolean {
+        if (!projectorAvailable()) return false
+        val mode = projectorDevice()?.projector?.mode
+        if (projectorModeEpoch != connectionEpoch.get() || mode == null) {
+            projectorError("Projector controls are disabled until its mode is reported on this connection.")
+            return false
+        }
+        if (mode != ProjectorMode.MANUAL) {
+            projectorError("Projector controls are only available in Manual mode.")
+            return false
+        }
+        return true
+    }
+
+    private fun enqueueProjectorCommand(
+        topic: String,
+        payload: String,
+        coalesceKey: String? = null,
+        manualOnly: Boolean = true
+    ): Boolean {
+        if (if (manualOnly) !projectorManualReady() else !projectorAvailable()) return false
+        synchronized(projectorQueueLock) {
+            if (projectorAllOffPending) {
+                projectorError("Projector control is waiting for the all-off Manual confirmation.")
+                return false
+            }
+            val generation = projectorGeneration.get()
+            if (coalesceKey == null) {
+                projectorQueue.addLast(ProjectorQueuedCommand.Publish(generation, topic, payload, manualOnly = manualOnly))
+            } else {
+                // Only the newest slider value for a channel is worth sending.
+                projectorQueue.removeAll { it is ProjectorQueuedCommand.Publish && it.coalesceKey == coalesceKey }
+                val token = projectorCoalesceToken.incrementAndGet()
+                projectorCoalesceTokens[coalesceKey] = token
+                projectorQueue.addLast(ProjectorQueuedCommand.Publish(generation, topic, payload, coalesceKey, token, manualOnly))
+            }
+        }
+        projectorWake.trySend(Unit)
+        return true
+    }
+
+    private fun enqueueProjectorAllOff(): Boolean {
+        // All-off and mode switching stay available in Streaming/unknown mode;
+        // the all-off barrier itself confirms Manual before touching outputs.
+        if (!projectorAvailable()) return false
+        synchronized(projectorQueueLock) {
+            if (projectorAllOffPending) return false
+            // Invalidate and discard every command queued before all-off; the
+            // barrier must not race an old slider or light command.
+            projectorGeneration.incrementAndGet()
+            projectorQueue.clear()
+            projectorAllOffPending = true
+            projectorQueue.addLast(ProjectorQueuedCommand.AllOff(projectorGeneration.get()))
+        }
+        mutable.update { it.copy(projectorAllOffPending = true) }
+        projectorWake.trySend(Unit)
+        return true
+    }
+
+    private fun cancelProjectorQueue() {
+        synchronized(projectorQueueLock) {
+            projectorGeneration.incrementAndGet()
+            projectorQueue.clear()
+            projectorAllOffPending = false
+        }
+        mutable.update { it.copy(projectorAllOffPending = false) }
+    }
+
+    private suspend fun projectorCommandLoop() {
+        for (ignored in projectorWake) {
+            while (true) {
+                val command = synchronized(projectorQueueLock) { projectorQueue.removeFirstOrNull() } ?: break
+                processProjectorCommand(command)
+            }
+        }
+    }
+
+    private suspend fun processProjectorCommand(command: ProjectorQueuedCommand) {
+        if (command.generation != projectorGeneration.get()) return
+        when (command) {
+            is ProjectorQueuedCommand.Publish -> processProjectorPublish(command)
+            is ProjectorQueuedCommand.AllOff -> processProjectorAllOff(command)
+        }
+    }
+
+    private suspend fun processProjectorPublish(command: ProjectorQueuedCommand.Publish) {
+        if (command.coalesceKey != null) {
+            if (projectorCoalesceWindowMs > 0) delay(projectorCoalesceWindowMs)
+            val latest = synchronized(projectorQueueLock) {
+                projectorCoalesceTokens[command.coalesceKey] == command.coalesceToken
+            }
+            if (!latest) return
+        }
+        if (command.generation != projectorGeneration.get() || projectorAllOffPending) return
+        if (if (command.manualOnly) !projectorManualReady() else !projectorAvailable()) return
+        if (!publishProjectorAwait(command.topic, command.payload)) {
+            projectorError("Projector command could not be written to the broker.")
+        }
+    }
+
+    private suspend fun processProjectorAllOff(command: ProjectorQueuedCommand.AllOff) {
+        try {
+            if (command.generation != projectorGeneration.get() || !projectorAvailable()) return
+            if (!publishProjectorAwait(ProjectorH801.MODE_COMMAND_TOPIC, ProjectorH801.modeCommand(ProjectorMode.MANUAL))) {
+                projectorError("All off could not switch the projector to Manual.")
+                return
+            }
+            if (!awaitManualConfirmation(command.generation)) {
+                if (command.generation == projectorGeneration.get()) {
+                    projectorError("All off was stopped because Manual mode was not confirmed.")
+                }
+                return
+            }
+            if (command.generation != projectorGeneration.get() || !projectorAvailable()) return
+            val motor = publishProjectorAwait(ProjectorH801.MOTOR_COMMAND_TOPIC, ProjectorH801.motorPowerCommand(false))
+            val rgb = publishProjectorAwait(ProjectorH801.RGB_COMMAND_TOPIC, ProjectorH801.allOffLightCommand())
+            val white = publishProjectorAwait(ProjectorH801.WHITE_COMMAND_TOPIC, ProjectorH801.allOffLightCommand())
+            if (!(motor && rgb && white)) projectorError("All off could not be fully written to the broker.")
+        } finally {
+            val cleared = synchronized(projectorQueueLock) {
+                if (projectorGeneration.get() == command.generation) {
+                    projectorAllOffPending = false
+                    true
+                } else false
+            }
+            if (cleared) mutable.update { it.copy(projectorAllOffPending = false) }
+        }
+    }
+
+    private suspend fun awaitManualConfirmation(generation: Long): Boolean {
+        // A cached Manual value from before a reconnect is not a confirmation.
+        fun isManual(s: AppState): Boolean = s.connection == ConnectionState.CONNECTED &&
+            projectorModeEpoch == connectionEpoch.get() &&
+            s.devices.firstOrNull { ProjectorH801.isProjectorDevice(it) }?.projector?.mode == ProjectorMode.MANUAL
+        if (isManual(state.value)) return true
+        val result = withTimeoutOrNull(projectorBarrierTimeoutMs) {
+            state.first { s -> s.connection != ConnectionState.CONNECTED || projectorGeneration.get() != generation || isManual(s) }
+        } ?: return false
+        return result.connection == ConnectionState.CONNECTED && projectorGeneration.get() == generation && isManual(result)
+    }
+
+    private suspend fun publishProjectorAwait(topic: String, payload: String): Boolean {
+        if (state.value.connection != ConnectionState.CONNECTED || payload.length > 4096) return false
+        val completion = CompletableDeferred<Boolean>()
+        val accepted = runCatching {
+            transport.publishWithCompletion(topic, payload) { completion.complete(it) }
+        }.getOrDefault(false)
+        if (!accepted) return false
+        // QoS 0 has no broker ack; this is the local flush completion boundary.
+        return withTimeoutOrNull(projectorPublishTimeoutMs) { completion.await() } ?: false
+    }
+
     private fun connectionChanged(connected: Boolean, error: String?) {
+        // A new or lost connection never replays queued native commands.
+        cancelProjectorQueue()
         synchronized(stateLock) {
             if (connected) connectionEpoch.incrementAndGet()
             mutable.update { it.copy(connection = if (connected) ConnectionState.CONNECTED else if (error == null) ConnectionState.CONNECTING else ConnectionState.DISCONNECTED, lastError = error) }
@@ -252,6 +502,17 @@ class HomeRepository internal constructor(
                         geoOfflineEpoch = connectionEpoch.get()
                     }
                 }
+            }
+            result.device?.takeIf { it.kind == DeviceKind.PROJECTOR }?.let { incoming ->
+                if (incoming.explicitAvailability) {
+                    projectorAvailabilityEpoch = connectionEpoch.get()
+                    if (incoming.online) {
+                        if (!retained || projectorOfflineEpoch != connectionEpoch.get()) projectorOfflineEpoch = -1L
+                    } else {
+                        projectorOfflineEpoch = connectionEpoch.get()
+                    }
+                }
+                if (incoming.projector?.mode != null) projectorModeEpoch = connectionEpoch.get()
             }
             mutable.update { current ->
                 if (!result.recognized) return@update current.copy(ignoredTopics = current.ignoredTopics + 1)
@@ -288,7 +549,7 @@ class HomeRepository internal constructor(
     private fun merge(old: SmartDevice?, new: SmartDevice, retained: Boolean): SmartDevice = if (old == null) {
         // Retained snapshots are not live observations. Zero means the live
         // timestamp is unknown instead of falsely reporting "Just now".
-        if (new.kind == DeviceKind.ESPHOME && retained) new.copy(lastSeen = 0L) else new
+        if ((new.kind == DeviceKind.ESPHOME || new.kind == DeviceKind.PROJECTOR) && retained) new.copy(lastSeen = 0L) else new
     } else {
         val inheritedName = if ((new.name.startsWith("WLED ") || new.name.startsWith("Kasa KL125 ")) && !old.name.startsWith("WLED ") && !old.name.startsWith("Kasa KL125 ")) old.name else new.name
         if (new.kind == DeviceKind.ESPHOME) {
@@ -297,6 +558,16 @@ class HomeRepository internal constructor(
                 name = inheritedName,
                 readings = (old.readings.associateBy { it.label } + new.readings.associateBy { it.label }).values.toList(),
                 power = new.power ?: old.power, level = new.level ?: old.level, effect = new.effect ?: old.effect,
+                online = if (new.explicitAvailability && !ignoreRetainedOnline) new.online else old.online,
+                explicitAvailability = old.explicitAvailability || new.explicitAvailability,
+                lastSeen = if (retained) old.lastSeen else new.lastSeen
+            )
+        } else if (new.kind == DeviceKind.PROJECTOR) {
+            val ignoreRetainedOnline = new.explicitAvailability && retained && new.online && projectorOfflineEpoch == connectionEpoch.get()
+            new.copy(
+                name = inheritedName,
+                readings = (old.readings.associateBy { it.label } + new.readings.associateBy { it.label }).values.toList(),
+                projector = mergeProjectorState(old.projector, new.projector),
                 online = if (new.explicitAvailability && !ignoreRetainedOnline) new.online else old.online,
                 explicitAvailability = old.explicitAvailability || new.explicitAvailability,
                 lastSeen = if (retained) old.lastSeen else new.lastSeen
@@ -311,8 +582,40 @@ class HomeRepository internal constructor(
             wledControls = old.wledControls
         )
     }
+    private fun mergeProjectorState(old: ProjectorState?, incoming: ProjectorState?): ProjectorState {
+        val base = old ?: ProjectorState()
+        val new = incoming ?: ProjectorState()
+        return ProjectorState(
+            rgb = ProjectorLight(
+                power = new.rgb.power ?: base.rgb.power,
+                brightness = new.rgb.brightness ?: base.rgb.brightness,
+                color = new.rgb.color ?: base.rgb.color
+            ),
+            white = ProjectorLight(
+                power = new.white.power ?: base.white.power,
+                brightness = new.white.brightness ?: base.white.brightness,
+                color = new.white.color ?: base.white.color
+            ),
+            motorPower = new.motorPower ?: base.motorPower,
+            motorSpeed = new.motorSpeed ?: base.motorSpeed,
+            mode = new.mode ?: base.mode
+        )
+    }
     private fun List<SmartDevice>.sortedDevices() = sortedWith(compareByDescending<SmartDevice> { it.favorite }.thenBy { it.name })
     companion object { const val DEFAULT_BROKER = "tcp://192.168.88.14:1883" }
+}
+
+private sealed interface ProjectorQueuedCommand {
+    val generation: Long
+    data class Publish(
+        override val generation: Long,
+        val topic: String,
+        val payload: String,
+        val coalesceKey: String? = null,
+        val coalesceToken: Long = 0L,
+        val manualOnly: Boolean = true
+    ) : ProjectorQueuedCommand
+    data class AllOff(override val generation: Long) : ProjectorQueuedCommand
 }
 
 internal fun wledMqttTopic(deviceKey: String) = "wled/${deviceKey.substringAfter(':').lowercase()}"
