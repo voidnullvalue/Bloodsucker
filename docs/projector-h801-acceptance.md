@@ -239,6 +239,34 @@ The E1.31 accepted-packet counter stopped incrementing after the Manual switch
   reboot could leave it at a lock screen with no available way to continue the
   session, so this was deliberately out of scope.
 
+## Deployment and Git
+
+The APK was installed on the device with `adb install -r` and the app data was
+preserved (verified by the unchanged `firstInstallTime` and client-id
+preference).
+
+The working tree had no `.git` directory. A repository was initialised from the
+existing remote `main` (`bfa566a`, the published v0.1.11 tree), the local changes
+were committed on top of it, and the commit was pushed without force:
+
+```
+7457d70 Add H801 projector support and fix colour picker units
+bfa566a Bump Bloodsucker to v0.1.11 and trigger APK release
+```
+
+- Remote: `git@github.com:voidnullvalue/bloodsucker.git` (GitHub redirects this
+to the canonical `voidnullvalue/Bloodsucker` repository).
+- Push: `bfa566a..7457d70  main -> main`, verified with `git ls-remote origin
+  refs/heads/main` returning `7457d70f6ea7c9e7003bd65618a940d1f5bc8376`.
+- No force push, no rewrite of published history, and no fabricated commits.
+- SSH authentication to GitHub was available and used (`git@github.com`); no
+  credentials were printed or stored.
+
+The repository's existing `.github/workflows/android.yml` runs on `main` and
+will publish a release APK for this commit. The workflow run itself was not
+observed because the `gh` CLI is not installed on the host; the push and remote
+head were verified directly.
+
 ## Limitations
 
 - No physical observation of light, motor or projector output was made. Every
