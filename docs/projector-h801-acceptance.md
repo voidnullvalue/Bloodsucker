@@ -223,6 +223,13 @@ Firmware telemetry confirmed the final state:
 The E1.31 accepted-packet counter stopped incrementing after the Manual switch
 (last value `133661`) and no LedFx universe was reconfigured.
 
+Shortly after the final snapshot, `projector-h801/status` began alternating
+`online` and `offline` within seconds, while `sensor/uptime` continued to
+increase (`5155` -> `5255` s), so this was not a device reboot. ICMP to
+`192.168.88.46` returned 100% loss. The retained state still reported Manual and
+all outputs off. No physical power cycle was performed, and the firmware was not
+modified.
+
 ## Reconnect and restart
 
 - **App restart:** the app was force-stopped and relaunched. It reconnected,
