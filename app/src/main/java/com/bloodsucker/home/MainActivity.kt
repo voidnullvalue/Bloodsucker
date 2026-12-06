@@ -19,7 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customAccessibilityActions
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -467,7 +467,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
                         if (dragged == key) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
                     ).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(48.dp).semantics {
-                            customAccessibilityActions = listOf(
+                            customActions = listOf(
                                 CustomAccessibilityAction("Move up") { move(key, order.indexOf(key) - 1) },
                                 CustomAccessibilityAction("Move down") { move(key, order.indexOf(key) + 1) },
                                 CustomAccessibilityAction("Move to top") { move(key, 0) }
