@@ -20,6 +20,7 @@ internal object DeviceSearch {
                 add(device.controlType)
                 add(device.stateTopic)
                 add(device.detail)
+                addAll(device.controlOptions)
                 addAll(device.readings.map { it.label })
                 addAll(device.wledControls?.effects.orEmpty().map { it.name })
                 addAll(device.wledControls?.palettes.orEmpty().map { it.name })

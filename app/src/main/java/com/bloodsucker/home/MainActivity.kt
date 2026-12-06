@@ -6,7 +6,24 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import com.bloodsucker.home.data.DeviceSearch
+import com.bloodsucker.home.data.DashboardModel
+import com.bloodsucker.home.data.DashboardGroup
+import com.bloodsucker.home.data.DashboardFilter
+import com.bloodsucker.home.data.QuickChoice
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collect
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -36,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -80,30 +98,37 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
             }
         }
     }
+    private val notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    internal val messages = notices.asSharedFlow()
+    private fun report(sent: Boolean): Boolean {
+        if (!sent) notices.tryEmit("Command not sent. Check device availability.")
+        return sent
+    }
+    fun dashboard(change: (DashboardPreferences) -> DashboardPreferences) = repository.updateDashboard(change)
     fun moveDevice(key: String, direction: Int) = repository.moveDevice(key, direction)
     fun resetDeviceOrder() = repository.resetDeviceOrder()
-    fun setPower(d: SmartDevice, on: Boolean) = repository.setPower(d, on)
-    fun setLevel(d: SmartDevice, value: Int) = repository.setLevel(d, value)
-    fun geoPercent(d: SmartDevice, percent: Int) = repository.setEsphomePercent(d, percent)
-    fun geoEffect(d: SmartDevice, effect: String) = repository.setEsphomeEffect(d, effect)
-    fun airColor(d: SmartDevice, r: Int, g: Int, b: Int) = repository.setAirColor(d, r, g, b)
-    fun airLive(d: SmartDevice, on: Boolean) = repository.setAirLive(d, on)
-    fun projectorRgbPower(on: Boolean) = repository.setProjectorRgbPower(on)
-    fun projectorRgbBrightness(brightness: Int) = repository.setProjectorRgbBrightness(brightness)
-    fun projectorRgbColor(red: Int, green: Int, blue: Int) = repository.setProjectorRgbColor(red, green, blue)
-    fun projectorWhitePower(on: Boolean) = repository.setProjectorWhitePower(on)
-    fun projectorWhiteBrightness(brightness: Int) = repository.setProjectorWhiteBrightness(brightness)
-    fun projectorMotorPower(on: Boolean) = repository.setProjectorMotorPower(on)
-    fun projectorMotorSpeed(speed: Int) = repository.setProjectorMotorSpeed(speed)
-    fun projectorMode(mode: ProjectorMode) = repository.setProjectorMode(mode)
-    fun projectorAllOff() = repository.projectorAllOff()
-    fun wake(d: SmartDevice) = repository.wake(d)
-    fun wledApi(d: SmartDevice, prefix: String, value: Int) = repository.wledApi(d, prefix, value)
-    fun wledColor(d: SmartDevice, color: String) = repository.setWledColor(d, color)
-    fun kasaHsv(d: SmartDevice, hue: Int, saturation: Int, brightness: Int) = repository.setKasaHsv(d, hue, saturation, brightness)
-    fun kasaTemperature(d: SmartDevice, kelvin: Int) = repository.setKasaColorTemperature(d, kelvin)
-    fun kasaPreset(d: SmartDevice, preset: Int) = repository.setKasaPreset(d, preset)
-    fun generic(d: SmartDevice, value: String) = repository.setGeneric(d, value)
+    fun setPower(d: SmartDevice, on: Boolean) = report(repository.setPower(d, on))
+    fun setLevel(d: SmartDevice, value: Int) = report(repository.setLevel(d, value))
+    fun geoPercent(d: SmartDevice, percent: Int) = report(repository.setEsphomePercent(d, percent))
+    fun geoEffect(d: SmartDevice, effect: String) = report(repository.setEsphomeEffect(d, effect))
+    fun airColor(d: SmartDevice, r: Int, g: Int, b: Int) = report(repository.setAirColor(d, r, g, b))
+    fun airLive(d: SmartDevice, on: Boolean) = report(repository.setAirLive(d, on))
+    fun projectorRgbPower(on: Boolean) = report(repository.setProjectorRgbPower(on))
+    fun projectorRgbBrightness(brightness: Int) = report(repository.setProjectorRgbBrightness(brightness))
+    fun projectorRgbColor(red: Int, green: Int, blue: Int) = report(repository.setProjectorRgbColor(red, green, blue))
+    fun projectorWhitePower(on: Boolean) = report(repository.setProjectorWhitePower(on))
+    fun projectorWhiteBrightness(brightness: Int) = report(repository.setProjectorWhiteBrightness(brightness))
+    fun projectorMotorPower(on: Boolean) = report(repository.setProjectorMotorPower(on))
+    fun projectorMotorSpeed(speed: Int) = report(repository.setProjectorMotorSpeed(speed))
+    fun projectorMode(mode: ProjectorMode) = report(repository.setProjectorMode(mode))
+    fun projectorAllOff() = report(repository.projectorAllOff())
+    fun wake(d: SmartDevice) = report(repository.wake(d))
+    fun wledApi(d: SmartDevice, prefix: String, value: Int) = report(repository.wledApi(d, prefix, value))
+    fun wledColor(d: SmartDevice, color: String) = report(repository.setWledColor(d, color))
+    fun kasaHsv(d: SmartDevice, hue: Int, saturation: Int, brightness: Int) = report(repository.setKasaHsv(d, hue, saturation, brightness))
+    fun kasaTemperature(d: SmartDevice, kelvin: Int) = report(repository.setKasaColorTemperature(d, kelvin))
+    fun kasaPreset(d: SmartDevice, preset: Int) = report(repository.setKasaPreset(d, preset))
+    fun generic(d: SmartDevice, value: String) = report(repository.setGeneric(d, value))
     fun favorite(d: SmartDevice) = repository.toggleFavorite(d.key)
     fun alias(d: SmartDevice, name: String, room: String) = repository.setAlias(d.key, name, room)
     fun broker(uri: String) = repository.setBroker(uri)
@@ -121,289 +146,614 @@ private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() 
 @Composable private fun shownOnline(device: SmartDevice): Boolean =
     LocalAvailability.current.devices[device.key] ?: device.online
 
-private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", Icons.Outlined.Home), LIGHTS("Lights", Icons.Outlined.Lightbulb), CLIMATE("Climate", Icons.Outlined.Thermostat), DEVICES("Devices", Icons.Outlined.Devices), SETTINGS("Settings", Icons.Outlined.Settings) }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun App(vm: MainViewModel = model()) {
-    val state by vm.state.collectAsStateWithLifecycle(); var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    fun closeSearch() { searchOpen = false; searchQuery = "" }
-    BackHandler(enabled = searchOpen) { closeSearch() }
+    val state by vm.state.collectAsStateWithLifecycle()
     val availability by vm.availability.collectAsStateWithLifecycle()
-    val displayConnection = if (availability.brokerOnline) ConnectionState.CONNECTED else state.connection
+    val groups = remember(state.devices, state.dashboard) { DashboardModel.groups(state.devices, state.dashboard) }
+    var filter by rememberSaveable { mutableStateOf(DashboardFilter.ALL) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var arranging by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+    val snackbar = remember { SnackbarHostState() }
+    val connected = state.connection == ConnectionState.CONNECTED
+    val displayConnected = connected || availability.brokerOnline
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it, duration = SnackbarDuration.Short) } }
+    LaunchedEffect(state.lastError) {
+        val error = state.lastError ?: return@LaunchedEffect
+        if (error.contains("command", true) || error.contains("control", true) ||
+            error.contains("manual", true) || error.contains("rejected", true)) {
+            snackbar.showSnackbar(error, duration = SnackbarDuration.Short)
+        }
+    }
+    BackHandler(enabled = selected == null && (arranging || settings || searching)) {
+        when {
+            arranging -> arranging = false
+            settings -> settings = false
+            else -> { searching = false; query = "" }
+        }
+    }
+    val candidates = remember(groups, filter, searching, query, state.dashboard.showWeather) {
+        if (searching) groups.filter { DashboardModel.search(it, query) }
+        else groups.filter { DashboardModel.matches(it, filter) && (it.primary.kind != DeviceKind.WEATHER || state.dashboard.showWeather) }
+    }
     CompositionLocalProvider(LocalAvailability provides availability) {
-    Scaffold(
-        topBar = {
-            if (searchOpen) {
-                val focus = remember { FocusRequester() }
-                LaunchedEffect(Unit) { focus.requestFocus() }
-                TopAppBar(
-                    navigationIcon = { IconButton({ closeSearch() }) { Icon(Icons.Default.ArrowBack, "Close search") } },
-                    title = {
-                        OutlinedTextField(
-                            value = searchQuery, onValueChange = { searchQuery = it },
-                            modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                            placeholder = { Text("Search all devices") }, singleLine = true,
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) IconButton({ searchQuery = "" }) { Icon(Icons.Default.Close, "Clear search") }
-                            }
-                        )
-                    }
-                )
-            } else {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(tab.title, fontWeight = FontWeight.Bold)
-                            Text(connectionText(state.copy(connection = displayConnection)), style = MaterialTheme.typography.labelSmall, color = connectionColor(displayConnection))
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbar) },
+            topBar = {
+                if (searching && !settings && !arranging) {
+                    val focus = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { focus.requestFocus() }
+                    TopAppBar(
+                        navigationIcon = { IconButton({ searching = false; query = "" }) { Icon(Icons.Default.ArrowBack, "Close search") } },
+                        title = {
+                            TextField(query, { query = it }, modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                                placeholder = { Text("Search all devices") }, singleLine = true,
+                                trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Clear search") } })
                         }
-                    },
-                    actions = {
-                        IconButton({ searchOpen = true }) { Icon(Icons.Default.Search, "Search all devices") }
-                        if (displayConnection != ConnectionState.CONNECTED) IconButton(vm::reconnect) { Icon(Icons.Default.Refresh, "Reconnect") }
-                    }
-                )
-            }
-        },
-        bottomBar = { if (!searchOpen) NavigationBar { Tab.entries.forEach { item -> NavigationBarItem(selected = tab == item, onClick = { tab = item }, icon = { Icon(item.icon, null) }, label = { Text(item.title, maxLines = 1) }) } } }
-    ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            if (searchOpen) {
-                GlobalSearchScreen(state, vm, searchQuery)
-            } else when (tab) {
-                Tab.HOME -> HomeScreen(state, vm)
-                Tab.LIGHTS -> DeviceList(state.devices.filter { it.kind == DeviceKind.WLED || it.kind == DeviceKind.KASA || it.kind == DeviceKind.ESPHOME }, "No lights yet", vm, state.connection == ConnectionState.CONNECTED)
-                Tab.CLIMATE -> ClimateScreen(state, vm)
-                Tab.DEVICES -> DeviceList(state.devices.filter { it.kind in setOf(DeviceKind.SWITCH, DeviceKind.MATTER, DeviceKind.WAKE, DeviceKind.CONTROL, DeviceKind.PROJECTOR) }, "No controllable devices yet", vm, state.connection == ConnectionState.CONNECTED)
-                Tab.SETTINGS -> SettingsScreen(state, vm)
-            }
-        }
-    }
-    }
-}
-
-@Composable private fun GlobalSearchScreen(state: AppState, vm: MainViewModel, query: String) {
-    val matches = remember(state.devices, query) { DeviceSearch.filter(state.devices, query) }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item { SectionTitle("All devices", "${matches.size} of ${state.devices.size} devices") }
-        if (matches.isEmpty()) {
-            item { EmptyPanel(Icons.Default.Search, if (state.devices.isEmpty()) "No devices discovered yet" else "No matching devices") }
-        }
-        items(matches, key = { it.key }) { DeviceCard(it, vm, state.connection == ConnectionState.CONNECTED) }
-    }
-}
-
-@Composable private fun HomeScreen(state: AppState, vm: MainViewModel) {
-    val weather = state.devices.firstOrNull { it.kind == DeviceKind.WEATHER }
-    val favorites = state.devices.filter { it.favorite }
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item {
-            ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.primaryContainer), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Outlined.WbSunny, null, Modifier.size(32.dp)); Spacer(Modifier.width(12.dp)); Column { Text(weather?.readings?.firstOrNull { it.label == "Temperature f" }?.value ?: "Home", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold); Text(weather?.readings?.firstOrNull { it.label == "Condition" }?.value ?: "Your home at a glance") } }
-                    if (weather != null) { Spacer(Modifier.height(14.dp)); ReadingGrid(weather.readings.take(6)) }
+                    )
+                } else {
+                    TopAppBar(
+                        navigationIcon = { if (settings || arranging) IconButton({ settings = false; arranging = false }) { Icon(Icons.Default.ArrowBack, "Back") } },
+                        title = { Text(if (settings) "Settings" else if (arranging) "Arrange devices" else "Bloodsucker", style = MaterialTheme.typography.titleLarge) },
+                        actions = {
+                            if (arranging) TextButton({ arranging = false }) { Text("Done") }
+                            else if (!settings) {
+                                IconButton({ if (!connected) vm.reconnect() }) {
+                                    Icon(if (displayConnected) Icons.Default.Wifi else Icons.Default.WifiOff,
+                                        if (displayConnected) "Broker connected" else "Broker offline; reconnect",
+                                        tint = if (displayConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                                }
+                                IconButton({ searching = true }) { Icon(Icons.Default.Search, "Search all devices") }
+                                IconButton({ arranging = true }) { Icon(Icons.Default.Reorder, "Arrange devices") }
+                                IconButton({ settings = true }) { Icon(Icons.Default.Settings, "Settings") }
+                            }
+                        }
+                    )
                 }
             }
-        }
-        item { SectionTitle("Favorites", if (favorites.isEmpty()) "Tap the star on a device to pin it here" else "Your everyday controls") }
-        if (favorites.isEmpty()) item { EmptyPanel(Icons.Outlined.StarOutline, "Nothing pinned yet") } else items(favorites, key = { it.key }) { DeviceCard(it, vm, state.connection == ConnectionState.CONNECTED) }
-        item { SectionTitle("Devices", "${state.devices.size} discovered devices · stable order") }
-        items(state.devices.filterNot { it.favorite }, key = { "device:${it.key}" }) { DeviceCard(it, vm, state.connection == ConnectionState.CONNECTED) }
-    }
-}
-
-@Composable private fun ClimateScreen(state: AppState, vm: MainViewModel) {
-    val devices = state.devices.filter { it.kind in setOf(DeviceKind.GOVEE, DeviceKind.WEATHER, DeviceKind.SENSOR) || EsphomeDiscovery.isAir(it) || (it.kind == DeviceKind.MATTER && it.readings.any { r -> r.label in setOf("Temperature", "Humidity", "Air quality") }) }
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (state.forecasts.isNotEmpty()) { item { SectionTitle("Forecast", "Automatically discovered") }; item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { state.forecasts.take(3).forEach { f -> ElevatedCard(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) { Text(f.date.ifBlank { "Day ${f.index + 1}" }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold); Spacer(Modifier.height(8.dp)); Text("${f.high}° / ${f.low}°", style = MaterialTheme.typography.titleMedium); if (f.sunrise.isNotBlank()) Text("↑ ${f.sunrise}", style = MaterialTheme.typography.labelSmall) } } } } }
-        }
-        if (devices.isEmpty()) item { EmptyPanel(Icons.Outlined.Thermostat, "Waiting for climate data") }
-        items(devices, key = { it.key }) { DeviceCard(it, vm, state.connection == ConnectionState.CONNECTED) }
-    }
-}
-
-@Composable private fun DeviceList(devices: List<SmartDevice>, empty: String, vm: MainViewModel, connected: Boolean) {
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (devices.isEmpty()) item { EmptyPanel(Icons.Outlined.SensorsOff, empty) }
-        items(devices, key = { it.key }) { DeviceCard(it, vm, connected) }
-    }
-}
-
-@Composable private fun DeviceCard(device: SmartDevice, vm: MainViewModel, connected: Boolean = true) {
-    var expanded by remember { mutableStateOf(false) }; var edit by remember { mutableStateOf(false) }
-    val displayOnline = shownOnline(device)
-    ElevatedCard(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(containerColor = if (!displayOnline) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .65f) else MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
-                    Surface(shape = RoundedCornerShape(14.dp), color = kindColor(device.kind).copy(alpha = .14f), modifier = Modifier.size(48.dp)) { Box(contentAlignment = Alignment.Center) { Icon(kindIcon(device.kind), null, tint = kindColor(device.kind)) } }
-                    Spacer(Modifier.width(12.dp)); Column { Text(device.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold); Text(listOf(device.room, freshness(device.copy(online = displayOnline))).filter(String::isNotBlank).joinToString(" • "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
-                IconButton({ vm.favorite(device) }) { Icon(if (device.favorite) Icons.Default.Star else Icons.Outlined.StarOutline, "Favorite", tint = if (device.favorite) MaterialTheme.colorScheme.tertiary else LocalContentColor.current) }
-                if (device.kind !in setOf(DeviceKind.MATTER, DeviceKind.CONTROL, DeviceKind.PROJECTOR)) device.power?.let { checked ->
-                    Switch(checked = checked, onCheckedChange = { vm.setPower(device, it) }, enabled = if (device.kind == DeviceKind.ESPHOME) connected && device.online else true)
-                }
-            }
-            if (device.readings.isNotEmpty()) { Spacer(Modifier.height(12.dp)); ReadingGrid(device.readings.take(6)) }
-            if (device.kind == DeviceKind.MATTER && device.power != null) {
-                Spacer(Modifier.height(12.dp))
-                FilledTonalButton(
-                    onClick = {
-                        if (BuildConfig.DEBUG) Log.d("BloodsuckerInput", "purifier control clicked")
-                        vm.setPower(device, !device.power)
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.PowerSettingsNew, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (device.power) "Turn purifier off" else "Turn purifier on")
-                }
-            }
-            if (device.kind == DeviceKind.CONTROL) {
-                Spacer(Modifier.height(12.dp))
-                GenericControlPanel(device, vm)
-            }
-            if (!device.supported) { Spacer(Modifier.height(10.dp)); Text("Identified, but this model's measurements aren't decoded yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            AnimatedVisibility(expanded) {
-                Column {
-                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                    if (device.kind == DeviceKind.WLED) WledPanel(device, vm)
-                    else if (device.kind == DeviceKind.KASA) KasaPanel(device, vm)
-                    else if (EsphomeDiscovery.isAir(device)) AirPurifierPanel(device, vm, connected && device.online)
-                    else if (device.kind == DeviceKind.ESPHOME) GeoLightPanel(device, vm, connected && device.online)
-                    else if (device.kind == DeviceKind.PROJECTOR) ProjectorPanel(device, vm)
-                    else device.level?.let { current ->
-                        Text("Fan speed", style = MaterialTheme.typography.labelLarge)
-                        var slider by remember(current) { mutableFloatStateOf(current.toFloat()) }
-                        Slider(slider, { slider = it }, onValueChangeFinished = { vm.setLevel(device, slider.toInt()) }, valueRange = 0f..100f)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (device.kind == DeviceKind.WAKE) Button({ vm.wake(device) }) { Icon(Icons.Default.PowerSettingsNew, null); Spacer(Modifier.width(6.dp)); Text("Wake") }
-                        TextButton({ edit = true }) { Icon(Icons.Outlined.Edit, null); Spacer(Modifier.width(4.dp)); Text("Name & room") }
+        ) { padding ->
+            Box(Modifier.padding(padding).fillMaxSize()) {
+                when {
+                    settings -> CompactSettings(state, vm)
+                    arranging -> ArrangeDevices(groups, state.dashboard, vm)
+                    else -> Column(Modifier.fillMaxSize()) {
+                        if (!searching) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                DashboardFilter.entries.forEach { choice ->
+                                    if (choice != DashboardFilter.HIDDEN || groups.any { it.hidden }) {
+                                        FilterChip(selected = filter == choice, onClick = {
+                                            filter = choice
+                                            scope.launch { listState.scrollToItem(0) }
+                                        }, label = { Text(choice.title) })
+                                    }
+                                }
+                            }
+                        }
+                        if (searching) Text("${candidates.size} of ${groups.size} devices", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                        LazyColumn(Modifier.fillMaxSize().imePadding(), state = listState, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                            if (candidates.isEmpty()) item { Text(if (searching) "No matching devices" else "No devices in this view", Modifier.padding(16.dp)) }
+                            items(candidates, key = { it.key }) { group ->
+                                CompactDeviceRow(group, state.dashboard.quick[group.key], connected, vm,
+                                    open = { selected = group.key }, edit = { editing = group.key })
+                                HorizontalDivider()
+                            }
+                        }
                     }
                 }
             }
         }
+        val group = groups.firstOrNull { it.key == selected }
+        if (group != null) {
+            ModalBottomSheet(onDismissRequest = { selected = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)) {
+                DeviceDetails(group, state, vm, edit = { editing = group.key })
+            }
+        }
+        groups.firstOrNull { it.key == editing }?.let { g ->
+            EditGroupDialog(g, state.dashboard, vm) { editing = null }
+        }
     }
-    if (edit) EditDialog(device, { edit = false }) { name, room -> vm.alias(device, name, room); edit = false }
 }
 
-@Composable private fun GenericControlPanel(device: SmartDevice, vm: MainViewModel) {
+@Composable private fun CompactDeviceRow(group: DashboardGroup, quickId: String?, connected: Boolean,
+                                         vm: MainViewModel, open: () -> Unit, edit: () -> Unit) {
+    val p = group.primary
+    val online = shownOnline(p)
+    val power = group.reportedPower()
+    val powerDevice = group.powerDevice
+    val summary = buildList {
+        if (!online) add("Offline")
+        if (group.hidden) add("Hidden")
+        if (group.room.isNotBlank()) add(group.room)
+        group.readings.filter { DashboardModel.environmental(it.label) }.take(2).forEach { add(it.value) }
+        if (p.kind == DeviceKind.PROJECTOR) p.projector?.mode?.let { add(it.wireValue) }
+        else if (p.liveMode == true) add("LedFx")
+        else p.effect?.takeIf { it != "None" }?.let { add(it) }
+        if (group.lights && p.level != null) add("${percent(p)}%")
+        if (isEmpty()) add(if (group.controls.isNotEmpty()) "${group.controls.size} controls" else p.kind.name.lowercase().replaceFirstChar(Char::uppercase))
+    }.joinToString(" · ")
+    val quick = DashboardModel.quickChoices(group).firstOrNull { it.id == quickId }
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).combinedDeviceClick(open, edit).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (group.lights) Icons.Outlined.Lightbulb else kindIcon(p.kind), null, Modifier.size(24.dp), tint = kindColor(p.kind))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(group.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                    if (group.pinned) Icon(Icons.Default.Star, "Pinned", Modifier.padding(start = 3.dp).size(14.dp))
+                }
+                Text(summary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (online) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+            }
+        }
+        if (quick != null) TextButton({ runQuick(group, quick, vm) }, enabled = connected && p.online, contentPadding = PaddingValues(horizontal = 6.dp)) {
+            Text(quick.label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 88.dp))
+        } else if (p.kind == DeviceKind.WAKE) {
+            TextButton({ vm.wake(p) }, enabled = connected) { Text("Wake") }
+        }
+        if (power != null && powerDevice != null) Switch(power, { vm.setPower(powerDevice, it) }, enabled = connected && powerDevice.online)
+        else IconButton(open) { Icon(Icons.Default.ChevronRight, "Device controls") }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.combinedDeviceClick(open: () -> Unit, edit: () -> Unit): Modifier =
+    combinedClickable(onClick = open, onLongClick = edit, onLongClickLabel = "Device options")
+
+private fun percent(d: SmartDevice): Int = if (d.kind == DeviceKind.KASA || d.kind == DeviceKind.MATTER) d.level?.coerceIn(0, 100) ?: 0
+    else EsphomeLight.brightnessToPercent(d.level ?: 0)
+
+private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewModel) {
+    val p = group.primary
     when {
-        device.controlType == "switch" || device.controlType == "scroll-power" -> {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton({ vm.generic(device, "on") }, Modifier.weight(1f)) { Text("On") }
-                FilledTonalButton({ vm.generic(device, "off") }, Modifier.weight(1f)) { Text("Off") }
-            }
-        }
-        device.controlType == "light" -> {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton({ vm.generic(device, "on") }, Modifier.weight(1f)) { Text("On") }
-                FilledTonalButton({ vm.generic(device, "off") }, Modifier.weight(1f)) { Text("Off") }
-            }
-            var brightness by remember(device.level) { mutableFloatStateOf((device.level ?: 255).toFloat()) }
-            Text("Brightness ${brightness.toInt()}", style = MaterialTheme.typography.labelLarge)
-            Slider(brightness, { brightness = it }, onValueChangeFinished = { vm.generic(device, brightness.toInt().toString()) }, valueRange = 0f..255f)
-        }
-        device.controlType.contains("brightness") || device.controlType.contains("speed") -> {
-            val max = if (device.controlType.startsWith("flex-")) 100f else 255f
-            var value by remember(device.numericValue) { mutableFloatStateOf((device.numericValue ?: 0.0).toFloat().coerceIn(0f, max)) }
-            Text("Value ${value.toInt()}", style = MaterialTheme.typography.labelLarge)
-            Slider(value, { value = it }, onValueChangeFinished = { vm.generic(device, value.toInt().toString()) }, valueRange = 0f..max)
-        }
-        device.controlType == "number" -> {
-            var value by remember(device.numericValue) { mutableStateOf(device.numericValue?.toString() ?: "") }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value, { value = it.filter { c -> c.isDigit() || c in ".-" } }, label = { Text("Value") }, singleLine = true, modifier = Modifier.weight(1f))
-                Button({ value.toDoubleOrNull()?.let { vm.generic(device, value) } }) { Text("Apply") }
-            }
-        }
-        device.controlType.contains("color") -> {
-            var value by remember(device.color) { mutableStateOf(device.color ?: "#FFFFFF") }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value, { value = it.take(7) }, label = { Text("RGB color") }, singleLine = true, modifier = Modifier.weight(1f))
-                Button({ if (value.matches(Regex("#[0-9a-fA-F]{6}"))) vm.generic(device, value) }) { Text("Apply") }
-            }
-        }
-        device.controlType.contains("text") -> {
-            var value by remember { mutableStateOf("") }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value, { value = it.take(240) }, label = { Text("Text to display") }, modifier = Modifier.weight(1f))
-                Button({ if (value.isNotBlank()) vm.generic(device, value) }) { Text("Send") }
-            }
-        }
-        else -> Text("Control type: ${device.controlType}", style = MaterialTheme.typography.bodySmall)
+        choice.id == "live" -> vm.airLive(p, true)
+        choice.id == "all-off" -> vm.projectorAllOff()
+        choice.id == "streaming" -> vm.projectorMode(ProjectorMode.STREAMING)
+        choice.id == "wake" -> vm.wake(p)
+        choice.id.startsWith("preset:") -> choice.id.substringAfter(':').toIntOrNull()?.let { vm.wledApi(p, "PL", it) }
+        choice.id.startsWith("effect:") -> vm.geoEffect(p, choice.id.substringAfter(':'))
+        choice.id.startsWith("generic-effect:") -> group.controls.firstOrNull { d -> choice.id.startsWith("generic-effect:${d.key}:") }?.let { d -> vm.generic(d, "effect:" + choice.id.removePrefix("generic-effect:${d.key}:")) }
+        choice.id.startsWith("kasa:") -> choice.id.substringAfter(':').toIntOrNull()?.let { vm.kasaPreset(p, it) }
     }
 }
 
-@Composable private fun WledPanel(device: SmartDevice, vm: MainViewModel) {
-    Text("Power", style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton({ vm.setPower(device, true) }) { Text("On") }
-        FilledTonalButton({ vm.setPower(device, false) }) { Text("Off") }
-    }
-    Spacer(Modifier.height(8.dp))
-    val brightness = device.level ?: 255
-    var level by remember(brightness) { mutableFloatStateOf(brightness.toFloat()) }
-    Text("Brightness ${level.toInt()}", style = MaterialTheme.typography.labelLarge)
-    Slider(level, { level = it }, onValueChangeFinished = { vm.setLevel(device, level.toInt()) }, valueRange = 0f..255f)
-    var color by remember(device.color) { mutableStateOf(device.color?.let { "#${it.takeLast(6)}" } ?: "#FFFFFF") }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(color, { color = it.take(7) }, label = { Text("RGB color") }, singleLine = true, modifier = Modifier.weight(1f))
-        Button({ vm.wledColor(device, color) }) { Text("Apply") }
-    }
-    val controls = device.wledControls
-    if (controls == null) Text("Loading effect names…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    else {
-        val currentEffect = readingInt(device, "Effect")
-        val currentPalette = readingInt(device, "Palette")
-        val currentPreset = readingInt(device, "Preset")
-        PrettyPicker("Effect", controls.effects, currentEffect) { vm.wledApi(device, "FX", it) }
-        PrettyPicker("Palette", controls.palettes, currentPalette) { vm.wledApi(device, "FP", it) }
-        PrettyPicker("Preset", controls.presets, currentPreset) { vm.wledApi(device, "PL", it) }
-    }
-    WledSlider("Speed", readingInt(device, "Speed") ?: 128) { vm.wledApi(device, "SX", it) }
-    WledSlider("Intensity", readingInt(device, "Intensity") ?: 128) { vm.wledApi(device, "IX", it) }
-    var transition by remember { mutableStateOf("0") }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(transition, { transition = it.filter(Char::isDigit).take(5) }, label = { Text("Transition ms") }, singleLine = true, modifier = Modifier.weight(1f))
-        Button({ transition.toIntOrNull()?.let { vm.wledApi(device, "TT", it) } }) { Text("Apply") }
+@Composable private fun DeviceDetails(group: DashboardGroup, state: AppState, vm: MainViewModel, edit: () -> Unit) {
+    val p = group.primary
+    val connected = state.connection == ConnectionState.CONNECTED
+    val enabled = connected && p.online
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding().imePadding().padding(bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(group.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                if (!shownOnline(p)) Text("Offline", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                else if (group.room.isNotBlank()) Text(group.room, style = MaterialTheme.typography.bodySmall)
+            }
+            IconButton(edit) { Icon(Icons.Default.MoreVert, "Device options") }
+        }
+        when (p.kind) {
+            DeviceKind.WLED -> CompactWled(p, vm, enabled)
+            DeviceKind.KASA -> CompactKasa(p, vm, enabled)
+            DeviceKind.ESPHOME -> CompactEsphome(p, vm, enabled)
+            DeviceKind.PROJECTOR -> CompactProjector(p, state, vm)
+            DeviceKind.MATTER -> {
+                PowerRow("Power", p.power, enabled) { vm.setPower(p, it) }
+                p.level?.let { CompactSlider("Fan speed", it, 0..100, enabled, "%") { v -> vm.setLevel(p, v) } }
+            }
+            DeviceKind.SWITCH -> PowerRow("Power", p.power, enabled) { vm.setPower(p, it) }
+            DeviceKind.WAKE -> Button({ vm.wake(p) }, enabled = connected) { Text("Wake") }
+            else -> Unit
+        }
+        val ordinary = group.controls.filterNot { it.controlType == "button" }
+        ordinary.forEach { d ->
+            key(d.key) { GenericControlPanel(d, vm, connected && d.online) }
+        }
+        val measurements = group.readings.filterNot { DashboardModel.diagnostic(it.label) ||
+            (group.lights && it.label in setOf("Effect", "Palette", "Preset", "Speed", "Intensity", "Brightness", "Color")) }
+        if (measurements.isNotEmpty()) {
+            HorizontalDivider()
+            Text("Readings", style = MaterialTheme.typography.titleSmall)
+            measurements.forEach { r -> DiagnosticRow(r.label, r.value) }
+        }
+        val diagnostic = group.readings.filter { DashboardModel.diagnostic(it.label) }
+        if (diagnostic.isNotEmpty()) Collapsible("Diagnostics") {
+            diagnostic.forEach { r -> DiagnosticRow(r.label, r.value) }
+        }
+        if (p.kind == DeviceKind.WEATHER && state.forecasts.isNotEmpty()) Collapsible("Forecast") {
+            state.forecasts.forEach { f -> DiagnosticRow(f.date.ifBlank { "Day ${f.index + 1}" }, "${f.high}° / ${f.low}°") }
+        }
+        val maintenance = group.controls.filter { it.controlType == "button" }
+        if (maintenance.isNotEmpty()) Collapsible("Maintenance") {
+            maintenance.forEach { d -> key(d.key) { GenericControlPanel(d, vm, connected && d.online) } }
+        }
+        if (!p.supported) Text("Measurements are not decoded for this device.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
-@Composable private fun KasaPanel(device: SmartDevice, vm: MainViewModel) {
-    Text("Power", style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton({ vm.setPower(device, true) }) { Text("On") }
-        FilledTonalButton({ vm.setPower(device, false) }) { Text("Off") }
+@Composable private fun EditGroupDialog(group: DashboardGroup, prefs: DashboardPreferences, vm: MainViewModel, close: () -> Unit) {
+    var name by remember(group.key) { mutableStateOf(group.name) }
+    var room by remember(group.key) { mutableStateOf(group.room) }
+    var pin by remember(group.key) { mutableStateOf(group.pinned) }
+    var hidden by remember(group.key) { mutableStateOf(group.hidden) }
+    var quick by remember(group.key) { mutableStateOf(prefs.quick[group.key].orEmpty()) }
+    val choices = DashboardModel.quickChoices(group)
+    AlertDialog(onDismissRequest = close, title = { Text("Device options") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
+            OutlinedTextField(room, { room = it }, label = { Text("Room") }, singleLine = true)
+            Row(verticalAlignment = Alignment.CenterVertically) { Text("Pin device", Modifier.weight(1f)); Switch(pin, { pin = it }) }
+            Row(verticalAlignment = Alignment.CenterVertically) { Text("Hide from normal views", Modifier.weight(1f)); Switch(hidden, { hidden = it }) }
+            if (choices.isNotEmpty()) ChoiceRow("Quick action", choices.firstOrNull { it.id == quick }?.label ?: "None",
+                listOf("" to "None") + choices.map { it.id to it.label }, true) { quick = it }
+        }
+    }, confirmButton = {
+        TextButton({
+            vm.dashboard { old -> old.copy(
+                names = if (name.isBlank()) old.names - group.key else old.names + (group.key to name.trim()),
+                rooms = old.rooms + (group.key to room.trim()), pinned = old.pinned + (group.key to pin),
+                hidden = if (hidden) old.hidden + group.key else old.hidden - group.key,
+                quick = if (quick.isBlank()) old.quick - group.key else old.quick + (group.key to quick)
+            ) }
+            close()
+        }) { Text("Save") }
+    }, dismissButton = { TextButton(close) { Text("Cancel") } })
+}
+
+@Composable private fun ArrangeDevices(groups: List<DashboardGroup>, prefs: DashboardPreferences, vm: MainViewModel) {
+    val keys = groups.map { it.key }
+    val order = remember { mutableStateListOf<String>().apply { addAll(keys) } }
+    val currentGroups by rememberUpdatedState(groups.associateBy { it.key })
+    val list = rememberLazyListState()
+    var dragged by remember { mutableStateOf<String?>(null) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val currentKeys by rememberUpdatedState(keys)
+    val edgePx = with(LocalDensity.current) { 56.dp.toPx() }
+    val scrollPx = with(LocalDensity.current) { 12.dp.toPx() }
+    fun persist() {
+        val snapshot = order.toList()
+        vm.dashboard { it.copy(order = DashboardModel.reorder(it.order, snapshot)) }
     }
-    Spacer(Modifier.height(8.dp))
-    var brightness by remember(device.level) { mutableFloatStateOf((device.level ?: 100).toFloat()) }
-    Text("Brightness ${brightness.toInt()}", style = MaterialTheme.typography.labelLarge)
-    Slider(brightness, { brightness = it }, onValueChangeFinished = { vm.setLevel(device, brightness.toInt()) }, valueRange = 0f..100f)
-    var temperature by remember(device.colorTemperatureKelvin) { mutableFloatStateOf((device.colorTemperatureKelvin ?: 2700).toFloat()) }
-    Text("Color temperature ${temperature.toInt()} K", style = MaterialTheme.typography.labelLarge)
-    Slider(temperature, { temperature = it }, onValueChangeFinished = { vm.kasaTemperature(device, temperature.toInt()) }, valueRange = 2500f..6500f)
-    var hue by remember(device.hue) { mutableFloatStateOf((device.hue ?: 0).toFloat()) }
-    var saturation by remember(device.saturation) { mutableFloatStateOf((device.saturation ?: 0).toFloat()) }
-    var hsvBrightness by remember(device.level) { mutableFloatStateOf((device.level ?: 100).toFloat()) }
-    Text("Color", style = MaterialTheme.typography.labelLarge)
-    KasaColorWheel(hue, saturation, hsvBrightness) { nextHue, nextSaturation, nextBrightness ->
-        hue = nextHue; saturation = nextSaturation; hsvBrightness = nextBrightness
+    fun move(key: String, target: Int, save: Boolean = true): Boolean {
+        val from = order.indexOf(key)
+        if (from < 0 || target !in order.indices || from == target) return false
+        order.removeAt(from); order.add(target, key)
+        if (save) persist()
+        return true
     }
-    FilledTonalButton({ vm.kasaHsv(device, hue.toInt(), saturation.toInt(), hsvBrightness.toInt()) }, modifier = Modifier.fillMaxWidth()) { Text("Apply color") }
-    Spacer(Modifier.height(8.dp))
-    Text("Light presets", style = MaterialTheme.typography.labelLarge)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        (1..2).forEach { preset -> OutlinedButton({ vm.kasaPreset(device, preset) }, Modifier.weight(1f)) { Text("Light preset $preset") } }
+    fun moveToPointer() {
+        val key = dragged ?: return
+        val target = list.layoutInfo.visibleItemsInfo.minByOrNull { kotlin.math.abs(dragY - (it.offset + it.size / 2f)) }?.index ?: return
+        move(key, target, false)
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        (3..4).forEach { preset -> OutlinedButton({ vm.kasaPreset(device, preset) }, Modifier.weight(1f)) { Text("Light preset $preset") } }
+    LaunchedEffect(keys.toSet(), dragged) {
+        if (dragged == null) {
+            order.retainAll(keys.toSet()); order.addAll(keys.filterNot { it in order })
+        }
+    }
+    LaunchedEffect(dragged) {
+        while (dragged != null && isActive) {
+            val layout = list.layoutInfo
+            val delta = when {
+                dragY < layout.viewportStartOffset + edgePx -> -scrollPx
+                dragY > layout.viewportEndOffset - edgePx -> scrollPx
+                else -> 0f
+            }
+            if (delta != 0f) { list.scrollBy(delta); moveToPointer() }
+            delay(16)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Hold a handle and drag. Hidden devices are included.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            TextButton({
+                vm.resetDeviceOrder()
+                vm.dashboard { it.copy(order = emptyList()) }
+                order.clear(); order.addAll(currentKeys.sorted())
+                persist()
+            }) { Text("Reset") }
+        }
+        LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth()) {
+            items(order, key = { it }) { key ->
+                val g = currentGroups[key]
+                if (g != null) {
+                    val idx = order.indexOf(key)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(
+                        if (dragged == key) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
+                    ).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(48.dp).semantics {
+                            customActions = listOf(
+                                CustomAccessibilityAction("Move up") { move(key, order.indexOf(key) - 1) },
+                                CustomAccessibilityAction("Move down") { move(key, order.indexOf(key) + 1) },
+                                CustomAccessibilityAction("Move to top") { move(key, 0) }
+                            )
+                        }.pointerInput(key) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { point ->
+                                    val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+                                    if (item != null) { dragged = key; dragY = item.offset + point.y }
+                                },
+                                onDragEnd = { if (dragged == key) { dragged = null; persist() } },
+                                onDragCancel = { if (dragged == key) { dragged = null; persist() } }
+                            ) { change, delta ->
+                                if (dragged == key) { change.consume(); dragY += delta.y; moveToPointer() }
+                            }
+                        }, contentAlignment = Alignment.Center) { Icon(Icons.Default.DragHandle, "Drag to reorder") }
+                        Column(Modifier.weight(1f)) {
+                            Text(g.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (g.hidden) Text("Hidden", style = MaterialTheme.typography.labelSmall)
+                        }
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Arrange options") }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem(text = { Text("Move to top") }, onClick = { move(key, 0); menu = false }, enabled = idx > 0)
+                                DropdownMenuItem(text = { Text("Move up") }, onClick = { move(key, idx - 1); menu = false }, enabled = idx > 0)
+                                DropdownMenuItem(text = { Text("Move down") }, onClick = { move(key, idx + 1); menu = false }, enabled = idx < order.lastIndex)
+                                DropdownMenuItem(text = { Text(if (g.pinned) "Unpin" else "Pin") }, onClick = {
+                                    vm.dashboard { it.copy(pinned = it.pinned + (key to !g.pinned)) }; menu = false
+                                })
+                                DropdownMenuItem(text = { Text(if (g.hidden) "Show" else "Hide") }, onClick = {
+                                    vm.dashboard { it.copy(hidden = if (g.hidden) it.hidden - key else it.hidden + key) }; menu = false
+                                })
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun PowerRow(label: String, power: Boolean?, enabled: Boolean, send: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        if (power != null) Switch(power, send, enabled = enabled)
+        else {
+            TextButton({ send(true) }, enabled = enabled) { Text("On") }
+            TextButton({ send(false) }, enabled = enabled) { Text("Off") }
+        }
+    }
+}
+
+/** Device reports cannot snap the slider back while a gesture is in progress. */
+@Composable private fun CompactSlider(label: String, reported: Int?, range: IntRange, enabled: Boolean,
+                                     suffix: String = "", send: (Int) -> Unit) {
+    var local by remember { mutableFloatStateOf((reported ?: range.first).coerceIn(range).toFloat()) }
+    var dragging by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(reported, dragging, pending) {
+        if (!dragging) {
+            if (pending != null && reported != pending) delay(1500)
+            if (reported != null) local = reported.coerceIn(range).toFloat()
+            pending = null
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.widthIn(min = 80.dp, max = 104.dp), style = MaterialTheme.typography.bodyMedium)
+        Slider(local, { dragging = true; local = it }, modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+            enabled = enabled, valueRange = range.first.toFloat()..range.last.toFloat(),
+            onValueChangeFinished = {
+                val value = local.roundToInt().coerceIn(range)
+                pending = value
+                dragging = false
+                send(value)
+            })
+        Text(if (reported == null && !dragging && pending == null) "—" else "${local.roundToInt()}$suffix",
+            Modifier.widthIn(min = 42.dp), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable private fun Collapsible(title: String, content: @Composable ColumnScope.() -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+        Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (open) "Collapse" else "Expand")
+    }
+    if (open) Column(verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+}
+
+@Composable private fun ChoiceRow(label: String, selected: String, options: List<Pair<String, String>>, enabled: Boolean, send: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        TextButton({ open = true }, enabled = enabled && options.isNotEmpty(), modifier = Modifier.widthIn(max = 220.dp)) {
+            Text(selected, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Icon(Icons.Default.ArrowDropDown, null)
+        }
+    }
+    if (open) {
+        var query by remember { mutableStateOf("") }
+        val matches = options.filter { it.second.contains(query, ignoreCase = true) }
+        AlertDialog(onDismissRequest = { open = false }, title = { Text(label) }, text = {
+            Column {
+                if (options.size > 8) OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true)
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(matches, key = { it.first }) { option ->
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { open = false; send(option.first) },
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(option.second, Modifier.weight(1f))
+                            if (option.second == selected) Icon(Icons.Default.Check, "Selected")
+                        }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton({ open = false }) { Text("Cancel") } })
+    }
+}
+
+@Composable private fun PresetRow(label: String, values: List<NamedValue>, current: Int?, enabled: Boolean, send: (Int) -> Unit) {
+    if (values.isEmpty()) return
+    ChoiceRow(label, values.firstOrNull { it.value == current }?.name ?: "Choose", values.map { it.value.toString() to it.name }, enabled) {
+        it.toIntOrNull()?.let(send)
+    }
+}
+
+@Composable private fun ColorRow(color: RgbColor?, enabled: Boolean, brightness: Int? = null, send: (Int, Int, Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val rgb = color ?: RgbColor(255,255,255)
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Color", Modifier.weight(1f))
+        TextButton({ open = true }, enabled = enabled) {
+            Box(Modifier.size(28.dp).background(Color(rgb.red, rgb.green, rgb.blue), RoundedCornerShape(6.dp)))
+            Spacer(Modifier.width(8.dp)); Text(color?.toHex() ?: "Choose")
+        }
+    }
+    if (open) {
+        val initial = remember { FloatArray(3).also { android.graphics.Color.colorToHSV(android.graphics.Color.rgb(rgb.red,rgb.green,rgb.blue), it) } }
+        var hue by remember { mutableFloatStateOf(initial[0]) }
+        var sat by remember { mutableFloatStateOf(initial[1] * 100) }
+        var value by remember { mutableFloatStateOf(brightness?.toFloat() ?: initial[2] * 100) }
+        AlertDialog(onDismissRequest = { open = false }, title = { Text("Color") }, text = {
+            KasaColorWheel(hue, sat, value) { h, s, v -> hue = h; sat = s; value = v }
+        }, confirmButton = {
+            TextButton({
+                val c = android.graphics.Color.HSVToColor(floatArrayOf(hue,sat / 100f,value / 100f))
+                send(android.graphics.Color.red(c), android.graphics.Color.green(c), android.graphics.Color.blue(c)); open = false
+            }, enabled = enabled) { Text("Apply") }
+        }, dismissButton = { TextButton({ open = false }) { Text("Cancel") } })
+    }
+}
+
+private fun rgb(raw: String?): RgbColor? = raw?.removePrefix("#")?.takeLast(6)?.toIntOrNull(16)?.let { RgbColor(it shr 16 and 255,it shr 8 and 255,it and 255) }
+private fun readingInt(device: SmartDevice, label: String) = device.readings.firstOrNull { it.label == label }?.value?.toIntOrNull()
+
+@Composable private fun GenericControlPanel(d: SmartDevice, vm: MainViewModel, enabled: Boolean) {
+    val label = d.name.substringAfterLast(" · ")
+    when (d.controlType) {
+        "switch", "scroll-power" -> PowerRow(label, d.power, enabled) { vm.generic(d, if (it) "on" else "off") }
+        "light", "rtx2070" -> {
+            PowerRow(label, d.power, enabled) { vm.generic(d, if (it) "on" else "off") }
+            if (d.level != null) CompactSlider("Brightness", EsphomeLight.brightnessToPercent(d.level), 0..100, enabled, "%") { vm.generic(d, EsphomeLight.percentToBrightness(it).toString()) }
+            if (d.color != null) ColorRow(rgb(d.color), enabled) { r,g,b -> vm.generic(d, RgbColor(r,g,b).toHex()) }
+            if (d.controlOptions.isNotEmpty()) ChoiceRow("Effect", d.effect ?: "Choose", d.controlOptions.map { it to it }, enabled) { vm.generic(d, "effect:$it") }
+        }
+        "select" -> ChoiceRow(label, d.readings.firstOrNull()?.value ?: "Choose", d.controlOptions.map { it to it }, enabled) { vm.generic(d, it) }
+        "button" -> {
+            var confirm by remember { mutableStateOf(false) }
+            TextButton({ confirm = true }, enabled = enabled) { Text(label) }
+            if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(label) },
+                text = { Text("Run this maintenance action?") }, confirmButton = { TextButton({ confirm = false; vm.generic(d, "press") }, enabled = enabled) { Text("Run") } },
+                dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
+        }
+        else -> when {
+            d.controlType.contains("brightness") || d.controlType.contains("speed") -> {
+                val max = if (d.controlType.startsWith("flex-")) 100 else 255
+                CompactSlider(label, d.numericValue?.roundToInt()?.let { (it * 100.0 / max).roundToInt() }, 0..100, enabled, "%") {
+                    vm.generic(d, (it * max / 100.0).roundToInt().coerceAtLeast(if (d.controlType == "flex-speed") 1 else 0).toString())
+                }
+            }
+            d.controlType == "number" -> {
+                var input by remember { mutableStateOf(d.numericValue?.toString().orEmpty()) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(input, { input = it }, label = { Text(label) }, singleLine = true, modifier = Modifier.weight(1f), enabled = enabled)
+                    TextButton({ vm.generic(d, input) }, enabled = enabled && input.toDoubleOrNull()?.isFinite() == true) { Text("Set") }
+                }
+            }
+            d.controlType.contains("color") -> ColorRow(rgb(d.color), enabled) { r,g,b -> vm.generic(d, RgbColor(r,g,b).toHex()) }
+            d.controlType.contains("text") -> {
+                var input by remember { mutableStateOf(d.readings.firstOrNull()?.value.orEmpty()) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(input, { input = it.take(240) }, label = { Text(label) }, singleLine = true, modifier = Modifier.weight(1f), enabled = enabled)
+                    TextButton({ vm.generic(d, input) }, enabled = enabled) { Text("Send") }
+                }
+            }
+            else -> DiagnosticRow(label, d.readings.firstOrNull()?.value ?: "No compatible control")
+        }
+    }
+}
+
+@Composable private fun CompactWled(d: SmartDevice, vm: MainViewModel, enabled: Boolean) {
+    PowerRow("Power", d.power ?: d.level?.let { it > 0 }, enabled) { vm.setPower(d, it) }
+    CompactSlider("Brightness", d.level?.let(EsphomeLight::brightnessToPercent), 0..100, enabled, "%") { vm.setLevel(d, EsphomeLight.percentToBrightness(it)) }
+    ColorRow(rgb(d.color), enabled) { r,g,b -> vm.wledColor(d, RgbColor(r,g,b).toHex()) }
+    val c = d.wledControls
+    if (c != null) {
+        PresetRow("Preset", c.presets, readingInt(d, "Preset"), enabled) { vm.wledApi(d, "PL", it) }
+        PresetRow("Effect", c.effects, readingInt(d, "Effect"), enabled) { vm.wledApi(d, "FX", it) }
+        PresetRow("Palette", c.palettes, readingInt(d, "Palette"), enabled) { vm.wledApi(d, "FP", it) }
+    } else Text("Effect catalog unavailable", style = MaterialTheme.typography.labelSmall)
+    Collapsible("Advanced lighting") {
+        CompactSlider("Speed", readingInt(d, "Speed")?.let(EsphomeLight::brightnessToPercent), 0..100, enabled, "%") { vm.wledApi(d, "SX", EsphomeLight.percentToBrightness(it)) }
+        CompactSlider("Intensity", readingInt(d, "Intensity")?.let(EsphomeLight::brightnessToPercent), 0..100, enabled, "%") { vm.wledApi(d, "IX", EsphomeLight.percentToBrightness(it)) }
+        var transition by remember { mutableStateOf("0") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(transition, { transition = it.filter(Char::isDigit).take(5) }, label = { Text("Transition ms") }, modifier = Modifier.weight(1f), singleLine = true, enabled = enabled)
+            TextButton({ transition.toIntOrNull()?.let { vm.wledApi(d, "TT", it) } }, enabled = enabled) { Text("Set") }
+        }
+    }
+}
+
+@Composable private fun CompactKasa(d: SmartDevice, vm: MainViewModel, enabled: Boolean) {
+    PowerRow("Power", d.power, enabled) { vm.setPower(d, it) }
+    CompactSlider("Brightness", d.level, 0..100, enabled, "%") { vm.setLevel(d, it) }
+    val c = android.graphics.Color.HSVToColor(floatArrayOf((d.hue ?: 0).toFloat(), (d.saturation ?: 0).coerceIn(0,100)/100f, 1f))
+    ColorRow(RgbColor(android.graphics.Color.red(c), android.graphics.Color.green(c), android.graphics.Color.blue(c)), enabled, 100) { r,g,b ->
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(android.graphics.Color.rgb(r,g,b), hsv)
+        vm.kasaHsv(d, hsv[0].roundToInt(), (hsv[1]*100).roundToInt(), d.level ?: (hsv[2]*100).roundToInt())
+    }
+    CompactSlider("Warmth", d.colorTemperatureKelvin, 2500..6500, enabled, "K") { vm.kasaTemperature(d, it) }
+    ChoiceRow("Preset", "Choose", (1..4).map { it.toString() to "Preset $it" }, enabled) { it.toIntOrNull()?.let { v -> vm.kasaPreset(d, v) } }
+}
+
+@Composable private fun CompactEsphome(d: SmartDevice, vm: MainViewModel, enabled: Boolean) {
+    PowerRow("Power", d.power, enabled) { vm.setPower(d, it) }
+    CompactSlider("Brightness", d.level?.let(EsphomeLight::brightnessToPercent), 0..100, enabled, "%") { vm.geoPercent(d, it) }
+    if (EsphomeDiscovery.isAir(d)) {
+        val standalone = EsphomeDiscovery.effects.filterNot { it == "E1.31" }
+        ChoiceRow("Mode / effect", if (d.liveMode == true) "LedFx" else d.effect ?: "Choose",
+            listOf("live" to "LedFx", "standalone" to "Standalone") + standalone.map { "effect:$it" to it }, enabled) {
+            when (it) { "live" -> vm.airLive(d, true); "standalone" -> vm.airLive(d, false); else -> vm.geoEffect(d, it.substringAfter(':')) }
+        }
+        if (d.liveMode != true) ColorRow(rgb(d.color), enabled) { r,g,b -> vm.airColor(d, r,g,b) }
+    } else ChoiceRow("Effect", EsphomeLight.displayLabel(d.effect),
+        EsphomeLight.effects.map { it to EsphomeLight.displayLabel(it) }, enabled) { vm.geoEffect(d,it) }
+}
+
+@Composable private fun CompactProjector(d: SmartDevice, state: AppState, vm: MainViewModel) {
+    val p = d.projector ?: ProjectorState()
+    val enabled = state.connection == ConnectionState.CONNECTED && state.projectorLinkAvailable && d.online && d.explicitAvailability && !state.projectorAllOffPending
+    ChoiceRow("Mode", p.mode?.wireValue ?: "Not reported", ProjectorMode.entries.map { it.name to it.wireValue }, enabled) {
+        vm.projectorMode(ProjectorMode.valueOf(it))
+    }
+    if (p.mode == ProjectorMode.MANUAL) {
+        PowerRow("RGB light", p.rgb.power, enabled) { vm.projectorRgbPower(it) }
+        CompactSlider("Brightness", p.rgb.brightness?.let(EsphomeLight::brightnessToPercent), 0..100, enabled, "%") { vm.projectorRgbBrightness(EsphomeLight.percentToBrightness(it)) }
+        ColorRow(p.rgb.color, enabled) { r,g,b -> vm.projectorRgbColor(r,g,b) }
+        HorizontalDivider()
+        PowerRow("White light", p.white.power, enabled) { vm.projectorWhitePower(it) }
+        CompactSlider("Brightness", p.white.brightness?.let(EsphomeLight::brightnessToPercent), 0..100, enabled, "%") { vm.projectorWhiteBrightness(EsphomeLight.percentToBrightness(it)) }
+        HorizontalDivider()
+        PowerRow("Motor", p.motorPower, enabled) { vm.projectorMotorPower(it) }
+        CompactSlider("Speed", p.motorSpeed, 0..100, enabled, "%") { vm.projectorMotorSpeed(it) }
+    } else Text(if (p.mode == ProjectorMode.STREAMING) "LedFx owns output. Select Manual to adjust channels." else "Waiting for reported mode.", style = MaterialTheme.typography.bodySmall)
+    Button({ vm.projectorAllOff() }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(if (state.projectorAllOffPending) "Stopping…" else "All off") }
+}
+
+@Composable private fun CompactSettings(state: AppState, vm: MainViewModel) {
+    var uri by remember(state.brokerUri) { mutableStateOf(state.brokerUri) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(uri, { uri = it }, label = { Text("MQTT broker") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button({ vm.broker(uri) }, enabled = uri != state.brokerUri) { Text("Save & reconnect") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Show weather row", Modifier.weight(1f))
+            Switch(state.dashboard.showWeather, { value -> vm.dashboard { it.copy(showWeather = value) } })
+        }
+        Collapsible("Diagnostics") {
+            DiagnosticRow("Connection", connectionText(state))
+            DiagnosticRow("Devices", state.devices.size.toString())
+            DiagnosticRow("Recognized messages", state.recognizedTopics.toString())
+            DiagnosticRow("Ignored messages", state.ignoredTopics.toString())
+            state.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+        Text("Bloodsucker ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -460,309 +810,6 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
     }
 }
 
-@Composable private fun AirPurifierPanel(device: SmartDevice, vm: MainViewModel, enabled: Boolean) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton({ vm.setPower(device, true) }, enabled = enabled) { Text("Light on") }
-        FilledTonalButton({ vm.setPower(device, false) }, enabled = enabled) { Text("Light off") }
-    }
-    Text("LedFx / E1.31: " + when (device.liveMode) { true -> "On"; false -> "Off"; null -> "Not reported" })
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton({ vm.airLive(device, true) }, enabled = enabled) { Text("Live mode") }
-        FilledTonalButton({ vm.airLive(device, false) }, enabled = enabled) { Text("Standalone") }
-    }
-    var brightness by remember(device.level) { mutableFloatStateOf(EsphomeLight.brightnessToPercent(device.level ?: 0).toFloat()) }
-    Text(if (device.level == null) "Brightness not reported" else "Brightness ${brightness.roundToInt()}%")
-    Slider(brightness, { brightness = it }, enabled = enabled, onValueChangeFinished = { vm.geoPercent(device, brightness.roundToInt()) }, valueRange = 0f..100f)
-    val rgb = device.color?.removePrefix("#")?.toIntOrNull(16)?.let { RgbColor(it shr 16 and 255, it shr 8 and 255, it and 255) }
-    ProjectorColorPicker(ProjectorLight(color = rgb), enabled) { r, g, b -> vm.airColor(device, r, g, b) }
-    var open by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton({ open = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-            Text("Effect: " + (device.effect ?: "Not reported"))
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            EsphomeDiscovery.effects.forEach { effect ->
-                DropdownMenuItem(text = { Text(effect) }, onClick = { open = false; vm.geoEffect(device, effect) }, enabled = enabled)
-            }
-        }
-    }
-    if (device.readings.isNotEmpty()) {
-        Text("Sensors and diagnostics", style = MaterialTheme.typography.labelLarge)
-        ReadingGrid(device.readings)
-    }
-}
-
-@Composable private fun GeoLightPanel(device: SmartDevice, vm: MainViewModel, enabled: Boolean) {
-    Text("Power", style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton({ vm.setPower(device, true) }, enabled = enabled) { Text("On") }
-        FilledTonalButton({ vm.setPower(device, false) }, enabled = enabled) { Text("Off") }
-    }
-    Spacer(Modifier.height(8.dp))
-    val reportedLevel = device.level
-    val initialPercent = if (reportedLevel != null) EsphomeLight.brightnessToPercent(reportedLevel) else 0
-    var brightPercent by remember(reportedLevel) { mutableFloatStateOf(initialPercent.toFloat()) }
-    var sliderUsed by remember(reportedLevel) { mutableStateOf(false) }
-    Text(if (reportedLevel != null || sliderUsed) "Brightness ${brightPercent.roundToInt()}%" else "Brightness not reported", style = MaterialTheme.typography.labelLarge)
-    Slider(brightPercent, { sliderUsed = true; brightPercent = it }, enabled = enabled, onValueChangeFinished = { vm.geoPercent(device, brightPercent.roundToInt()) }, valueRange = 0f..100f)
-    Spacer(Modifier.height(8.dp))
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text("Active effect", style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.weight(1f))
-        if (EsphomeLight.isFlameEffect(device.effect)) { Text("🔥", style = MaterialTheme.typography.labelSmall); Spacer(Modifier.width(4.dp)) }
-        Text(EsphomeLight.displayLabel(device.effect), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-    }
-    var effectOpen by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton({ effectOpen = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-            Text("Effect: ${EsphomeLight.displayLabel(device.effect)}", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.Default.ArrowDropDown, null)
-        }
-        DropdownMenu(expanded = effectOpen, onDismissRequest = { effectOpen = false }) {
-            EsphomeLight.effects.forEach { option ->
-                DropdownMenuItem(text = { Text(EsphomeLight.displayLabel(option)) }, onClick = { effectOpen = false; vm.geoEffect(device, option) }, enabled = enabled)
-            }
-        }
-    }
-    Spacer(Modifier.height(6.dp))
-    val displayOnline = shownOnline(device)
-    Text(if (displayOnline) "Online" else "Offline", style = MaterialTheme.typography.labelSmall, color = if (displayOnline) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error)
-}
-
-@Composable private fun ProjectorPanel(device: SmartDevice, vm: MainViewModel) {
-    val appState by vm.state.collectAsStateWithLifecycle()
-    val projector = device.projector ?: ProjectorState()
-    val available = device.explicitAvailability && device.online && appState.projectorLinkAvailable
-    val displayOnline = shownOnline(device)
-    val enabled = appState.connection == ConnectionState.CONNECTED && available
-    val pending = appState.projectorAllOffPending
-    // Mode switching and all-off stay reachable; RGB/white/motor commands are Manual only.
-    val manualControlsEnabled = enabled && !pending && projector.mode == ProjectorMode.MANUAL
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("H801 projector", style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.weight(1f))
-            Text(
-                when {
-                    displayOnline -> "Online • reported"
-                    !device.explicitAvailability -> "Waiting for availability"
-                    else -> "Offline"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (displayOnline) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-            )
-        }
-        Text("Mode", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ProjectorMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = projector.mode == mode,
-                    onClick = { vm.projectorMode(mode) },
-                    enabled = enabled && !pending,
-                    label = { Text(mode.wireValue) }
-                )
-            }
-        }
-        Text("Owner: ${ProjectorH801.owner(projector.mode)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (projector.mode != ProjectorMode.MANUAL) {
-            Text(
-                if (projector.mode == null) "RGB, white and motor controls are disabled until the mode is reported."
-                else "RGB, white and motor controls are disabled while Streaming.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        ProjectorLightControls("RGB light", projector.rgb, manualControlsEnabled, vm::projectorRgbPower, vm::projectorRgbBrightness)
-        ProjectorColorPicker(projector.rgb, manualControlsEnabled, vm::projectorRgbColor)
-        ProjectorLightControls("White light", projector.white, manualControlsEnabled, vm::projectorWhitePower, vm::projectorWhiteBrightness)
-        ProjectorMotorControls(projector, manualControlsEnabled, vm::projectorMotorPower, vm::projectorMotorSpeed)
-        Button(
-            onClick = vm::projectorAllOff,
-            enabled = enabled && !pending,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Default.PowerSettingsNew, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (pending) "Waiting for Manual mode…" else "All off (Motor + lights)")
-        }
-        Text(
-            "All off sends a native Manual command, waits for the firmware to report Manual, then stops the motor and both lights. LedFx's three independent E1.31 universes are not changed.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable private fun ProjectorLightControls(
-    title: String,
-    light: ProjectorLight,
-    enabled: Boolean,
-    onPower: (Boolean) -> Unit,
-    onBrightness: (Int) -> Unit
-) {
-    Text(title, style = MaterialTheme.typography.labelLarge)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            when (light.power) { true -> "Reported on"; false -> "Reported off"; null -> "Power not reported" },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.weight(1f))
-        FilledTonalButton({ onPower(true) }, enabled = enabled) { Text("On") }
-        Spacer(Modifier.width(8.dp))
-        FilledTonalButton({ onPower(false) }, enabled = enabled) { Text("Off") }
-    }
-    val reported = light.brightness
-    var moved by remember(reported) { mutableStateOf(false) }
-    var brightness by remember(reported) { mutableFloatStateOf((reported ?: 0).toFloat()) }
-    Text(
-        if (reported != null || moved) "Brightness ${brightness.roundToInt()} / 255" else "Brightness not reported",
-        style = MaterialTheme.typography.labelLarge
-    )
-    Slider(
-        brightness,
-        { moved = true; brightness = it },
-        onValueChangeFinished = { onBrightness(brightness.roundToInt()) },
-        valueRange = 0f..255f,
-        enabled = enabled
-    )
-}
-
-@Composable private fun ProjectorColorPicker(
-    light: ProjectorLight,
-    enabled: Boolean,
-    onColor: (Int, Int, Int) -> Unit
-) {
-    val reported = light.color
-    val initial = remember(reported) {
-        val color = reported ?: RgbColor(255, 255, 255)
-        FloatArray(3).also { android.graphics.Color.colorToHSV(android.graphics.Color.rgb(color.red, color.green, color.blue), it) }
-    }
-    // android.graphics.Color.colorToHSV returns saturation/value in 0..1, while
-    // KasaColorWheel expects and reports 0..100. Keep the wheel state as percent
-    // and convert only when building a Color or RGB triple.
-    var hue by remember(reported) { mutableFloatStateOf(initial[0]) }
-    var saturation by remember(reported) { mutableFloatStateOf(initial[1] * 100f) }
-    var value by remember(reported) { mutableFloatStateOf(if (reported == null) 100f else initial[2] * 100f) }
-    val saturationFraction = (saturation / 100f).coerceIn(0f, 1f)
-    val valueFraction = (value / 100f).coerceIn(0f, 1f)
-    val preview = Color.hsv(hue, saturationFraction, valueFraction)
-    val rgb = android.graphics.Color.HSVToColor(floatArrayOf(hue, saturationFraction, valueFraction))
-    val red = android.graphics.Color.red(rgb)
-    val green = android.graphics.Color.green(rgb)
-    val blue = android.graphics.Color.blue(rgb)
-    Text("RGB colour", style = MaterialTheme.typography.labelLarge)
-    Text(
-        reported?.toHex() ?: "Colour not reported",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    KasaColorWheel(hue, saturation, value) { nextHue, nextSaturation, nextValue ->
-        hue = nextHue; saturation = nextSaturation; value = nextValue
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.size(36.dp).background(preview, RoundedCornerShape(10.dp)))
-        Text("#%02X%02X%02X".format(red, green, blue), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-        Button({ onColor(red, green, blue) }, enabled = enabled) { Text("Apply colour") }
-    }
-}
-
-@Composable private fun ProjectorMotorControls(
-    projector: ProjectorState,
-    enabled: Boolean,
-    onPower: (Boolean) -> Unit,
-    onSpeed: (Int) -> Unit
-) {
-    Text("Motor", style = MaterialTheme.typography.labelLarge)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            when (projector.motorPower) { true -> "Reported on"; false -> "Reported off"; null -> "Power not reported" },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.weight(1f))
-        FilledTonalButton({ onPower(true) }, enabled = enabled) { Text("On") }
-        Spacer(Modifier.width(8.dp))
-        FilledTonalButton({ onPower(false) }, enabled = enabled) { Text("Off") }
-    }
-    val reported = projector.motorSpeed
-    var moved by remember(reported) { mutableStateOf(false) }
-    var speed by remember(reported) { mutableFloatStateOf((reported ?: 1).coerceIn(1, 100).toFloat()) }
-    Text(
-        when {
-            reported == 0 -> "Speed 0 • motor off"
-            reported != null || moved -> "Speed ${speed.roundToInt()} / 100"
-            else -> "Speed not reported"
-        },
-        style = MaterialTheme.typography.labelLarge
-    )
-    Slider(
-        speed,
-        { moved = true; speed = it },
-        onValueChangeFinished = { onSpeed(speed.roundToInt()) },
-        valueRange = 1f..100f,
-        enabled = enabled
-    )
-}
-
-@Composable private fun WledSlider(label: String, initial: Int, send: (Int) -> Unit) {
-    var value by remember(initial) { mutableFloatStateOf(initial.toFloat()) }
-    Text("$label ${value.toInt()}", style = MaterialTheme.typography.labelLarge)
-    Slider(value, { value = it }, onValueChangeFinished = { send(value.toInt()) }, valueRange = 0f..255f)
-}
-
-@Composable private fun PrettyPicker(label: String, options: List<NamedValue>, current: Int?, send: (Int) -> Unit) {
-    if (options.isEmpty()) return
-    var open by remember { mutableStateOf(false) }
-    val selected = options.firstOrNull { it.value == current }
-    Box {
-        OutlinedButton({ open = true }, modifier = Modifier.fillMaxWidth()) {
-            Text("$label: ${selected?.name ?: "Choose…"}", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.Default.ArrowDropDown, null)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { item -> DropdownMenuItem(text = { Text(item.name) }, onClick = { open = false; send(item.value) }) }
-        }
-    }
-}
-
-private fun readingInt(device: SmartDevice, label: String) = device.readings.firstOrNull { it.label == label }?.value?.toIntOrNull()
-
-@Composable private fun ReadingGrid(readings: List<Reading>) { readings.chunked(3).forEach { row -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { r -> Column(Modifier.weight(1f).padding(vertical = 4.dp)) { Text(r.value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(r.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) } }; repeat(3 - row.size) { Spacer(Modifier.weight(1f)) } } } }
-
-@Composable private fun SettingsScreen(state: AppState, vm: MainViewModel) {
-    var broker by remember(state.brokerUri) { mutableStateOf(state.brokerUri) }
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { SectionTitle("Broker", "Local network connection") }
-        item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { OutlinedTextField(broker, { broker = it }, label = { Text("MQTT URI") }, singleLine = true, modifier = Modifier.fillMaxWidth()); Button({ vm.broker(broker) }, enabled = broker != state.brokerUri) { Text("Save & reconnect") }; Text("Anonymous connection • QoS 0 • retained snapshot", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } } }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    SectionTitle("Device order", "Saved locally and shared across tabs")
-                }
-                TextButton(onClick = vm::resetDeviceOrder) { Text("Reset") }
-            }
-        }
-        items(state.devices, key = { "order:${it.key}" }) { device ->
-            val index = state.devices.indexOfFirst { it.key == device.key }
-            ElevatedCard(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(device.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    TextButton({ vm.moveDevice(device.key, -1) }, enabled = index > 0) { Text("Up") }
-                    TextButton({ vm.moveDevice(device.key, 1) }, enabled = index < state.devices.lastIndex) { Text("Down") }
-                }
-            }
-        }
-        item { SectionTitle("Diagnostics", "Actual connection status (no visual grace period)") }
-        item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { DiagnosticRow("Status", connectionText(state)); DiagnosticRow("Devices", state.devices.size.toString()); DiagnosticRow("Recognized messages", state.recognizedTopics.toString()); DiagnosticRow("Ignored messages", state.ignoredTopics.toString()); state.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) } } } }
-        item { Text("Bloodsucker ${BuildConfig.VERSION_NAME} • Payloads and raw topics stay out of the consumer interface.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    }
-}
-
-@Composable private fun EditDialog(d: SmartDevice, dismiss: () -> Unit, save: (String, String) -> Unit) { var name by remember { mutableStateOf(d.name) }; var room by remember { mutableStateOf(d.room) }; AlertDialog(onDismissRequest = dismiss, title = { Text("Personalize device") }, text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true); OutlinedTextField(room, { room = it }, label = { Text("Room") }, singleLine = true) } }, confirmButton = { TextButton({ save(name, room) }) { Text("Save") } }, dismissButton = { TextButton(dismiss) { Text("Cancel") } }) }
-@Composable private fun SectionTitle(title: String, subtitle: String) { Column { Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-@Composable private fun EmptyPanel(icon: ImageVector, text: String) { Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f), RoundedCornerShape(20.dp)).padding(32.dp), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Icon(icon, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.height(10.dp)); Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant) } } }
 @Composable private fun DiagnosticRow(label: String, value: String) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant); Text(value, fontWeight = FontWeight.SemiBold) } }
 private fun connectionText(s: AppState) = when (s.connection) { ConnectionState.CONNECTED -> "Connected to ${s.brokerUri.removePrefix("tcp://").removePrefix("ssl://")}"; ConnectionState.CONNECTING -> "Connecting…"; ConnectionState.DISCONNECTED -> "Offline" }
 private fun connectionColor(s: ConnectionState) = when (s) { ConnectionState.CONNECTED -> Color(0xFF238636); ConnectionState.CONNECTING -> Color(0xFFE09F00); ConnectionState.DISCONNECTED -> Color(0xFFC53D3D) }

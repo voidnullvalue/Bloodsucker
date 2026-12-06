@@ -59,10 +59,26 @@ data class SmartDevice(
     val effect: String? = null,
     val explicitAvailability: Boolean = false,
     val projector: ProjectorState? = null,
-    val liveMode: Boolean? = null
+    val liveMode: Boolean? = null,
+    val controlOptions: List<String> = emptyList(),
+    val commandTopic: String = "",
+    val directMqtt: Boolean = false,
+    val minimum: Double? = null,
+    val maximum: Double? = null,
+    val step: Double? = null
 )
 
 data class Forecast(val index: Int, val date: String = "", val high: String = "", val low: String = "", val sunrise: String = "", val sunset: String = "")
+
+data class DashboardPreferences(
+    val order: List<String> = emptyList(),
+    val hidden: Set<String> = emptySet(),
+    val pinned: Map<String, Boolean> = emptyMap(),
+    val names: Map<String, String> = emptyMap(),
+    val rooms: Map<String, String> = emptyMap(),
+    val quick: Map<String, String> = emptyMap(),
+    val showWeather: Boolean = true
+)
 
 data class AppState(
     val connection: ConnectionState = ConnectionState.DISCONNECTED,
@@ -73,5 +89,6 @@ data class AppState(
     val ignoredTopics: Int = 0,
     val lastError: String? = null,
     val projectorAllOffPending: Boolean = false,
-    val projectorLinkAvailable: Boolean = false
+    val projectorLinkAvailable: Boolean = false,
+    val dashboard: DashboardPreferences = DashboardPreferences()
 )
