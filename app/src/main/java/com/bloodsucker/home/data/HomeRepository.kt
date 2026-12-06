@@ -96,6 +96,7 @@ class HomeRepository internal constructor(
     private val dedicatedProjectorTransport: HomeTransport? =
         projectorTransportFactory?.invoke(scope)?.also { it.setListener(::projectorConnectionChanged, ::projectorMessageReceived) }
     private val projectorTransport: HomeTransport get() = dedicatedProjectorTransport ?: transport
+    @Volatile private var customDeviceOrder = DeviceOrdering.decode(prefs.getString("deviceOrder", null))
     private val metadataLoading = mutableSetOf<String>()
     private val geoRevision = AtomicLong(0)
     private val connectionEpoch = AtomicLong(0)
@@ -148,7 +149,20 @@ class HomeRepository internal constructor(
         dedicatedProjectorTransport?.disconnect()
     }
     fun setBroker(value: String) { val clean = value.trim(); if (!clean.startsWith("tcp://") && !clean.startsWith("ssl://") && !clean.startsWith("tls://")) return; prefs.putString("broker", clean); mutable.update { it.copy(brokerUri = clean) }; connect() }
-    fun toggleFavorite(key: String) { val set = prefs.getStringSet("favorites", emptySet()).toMutableSet(); if (!set.add(key)) set.remove(key); prefs.putStringSet("favorites", set); mutable.update { s -> s.copy(devices = s.devices.map { if (it.key == key) it.copy(favorite = key in set) else it }) } }
+    fun toggleFavorite(key: String) { val set = prefs.getStringSet("favorites", emptySet()).toMutableSet(); if (!set.add(key)) set.remove(key); prefs.putStringSet("favorites", set); mutable.update { s -> s.copy(devices = s.devices.map { if (it.key == key) it.copy(favorite = key in set) else it }.sortedDevices()) } }
+    fun moveDevice(key: String, direction: Int) = synchronized(stateLock) {
+        val updated = DeviceOrdering.move(state.value.devices, customDeviceOrder, key, direction)
+        if (updated != customDeviceOrder) {
+            customDeviceOrder = updated
+            prefs.putString("deviceOrder", DeviceOrdering.encode(updated))
+            mutable.update { it.copy(devices = it.devices.sortedDevices()) }
+        }
+    }
+    fun resetDeviceOrder() = synchronized(stateLock) {
+        customDeviceOrder = emptyList()
+        prefs.putString("deviceOrder", DeviceOrdering.encode(customDeviceOrder))
+        mutable.update { it.copy(devices = it.devices.sortedDevices()) }
+    }
     fun setAlias(key: String, alias: String, room: String) { prefs.putString("alias:$key", alias.trim()); prefs.putString("room:$key", room.trim()); mutable.update { s -> s.copy(devices = s.devices.map { if (it.key == key) it.copy(name = alias.ifBlank { it.name }, room = room.trim()) else it }) } }
 
     fun setPower(device: SmartDevice, on: Boolean): Boolean {
@@ -297,7 +311,12 @@ class HomeRepository internal constructor(
             val keys = controls.mapTo(mutableSetOf()) { it.key }
             val merged = controls.map { incoming ->
                 val old = current.devices.firstOrNull { it.key == incoming.key }
-                if (incoming.kind == DeviceKind.WLED) merge(old, incoming, retained = false) else incoming
+                val device = if (incoming.kind == DeviceKind.WLED) merge(old, incoming, retained = false) else incoming
+                device.copy(
+                    name = prefs.getString("alias:${incoming.key}", null)?.takeIf { it.isNotBlank() } ?: device.name,
+                    room = prefs.getString("room:${incoming.key}", null) ?: device.room,
+                    favorite = incoming.key in prefs.getStringSet("favorites", emptySet())
+                )
             }
             current.copy(devices = (current.devices.filterNot { it.key in keys } + merged).distinctBy { it.key }.sortedDevices())
         }
@@ -564,6 +583,7 @@ class HomeRepository internal constructor(
 
     private fun projectConnectionChangedLocked(connected: Boolean) {
         projectConnected = connected
+        mutable.update { it.copy(projectorLinkAvailable = connected) }
         if (connected) projectorConnectionEpoch.incrementAndGet()
         projectorRevision.update { it + 1 }
     }
@@ -711,7 +731,7 @@ class HomeRepository internal constructor(
             mode = new.mode ?: base.mode
         )
     }
-    private fun List<SmartDevice>.sortedDevices() = sortedWith(compareByDescending<SmartDevice> { it.favorite }.thenBy { it.name })
+    private fun List<SmartDevice>.sortedDevices() = DeviceOrdering.sort(this, customDeviceOrder)
     companion object { const val DEFAULT_BROKER = "tcp://192.168.88.14:1883" }
 }
 

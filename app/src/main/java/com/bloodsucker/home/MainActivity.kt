@@ -38,6 +38,14 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewModelScope
+import android.os.SystemClock
+import com.bloodsucker.home.ui.AvailabilityPresentation
+import com.bloodsucker.home.ui.AvailabilityTracker
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import com.bloodsucker.home.data.EsphomeLight
 import com.bloodsucker.home.data.EsphomeDiscovery
 import com.bloodsucker.home.data.HomeRepository
@@ -57,6 +65,19 @@ class MainActivity : ComponentActivity() {
 
 class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle.ViewModel() {
     val state = repository.state
+    private val tracker = AvailabilityTracker()
+    private val visibleAvailability = MutableStateFlow(tracker.sample(state.value, SystemClock.elapsedRealtime()))
+    internal val availability = visibleAvailability.asStateFlow()
+    init {
+        viewModelScope.launch {
+            while (isActive) {
+                visibleAvailability.value = tracker.sample(state.value, SystemClock.elapsedRealtime())
+                delay(200L)
+            }
+        }
+    }
+    fun moveDevice(key: String, direction: Int) = repository.moveDevice(key, direction)
+    fun resetDeviceOrder() = repository.resetDeviceOrder()
     fun setPower(d: SmartDevice, on: Boolean) = repository.setPower(d, on)
     fun setLevel(d: SmartDevice, value: Int) = repository.setLevel(d, value)
     fun geoPercent(d: SmartDevice, percent: Int) = repository.setEsphomePercent(d, percent)
@@ -92,13 +113,20 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
     })
 }
 
+private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() }
+@Composable private fun shownOnline(device: SmartDevice): Boolean =
+    LocalAvailability.current.devices[device.key] ?: device.online
+
 private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", Icons.Outlined.Home), LIGHTS("Lights", Icons.Outlined.Lightbulb), CLIMATE("Climate", Icons.Outlined.Thermostat), DEVICES("Devices", Icons.Outlined.Devices), SETTINGS("Settings", Icons.Outlined.Settings) }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun App(vm: MainViewModel = model()) {
     val state by vm.state.collectAsStateWithLifecycle(); var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    val availability by vm.availability.collectAsStateWithLifecycle()
+    val displayConnection = if (availability.brokerOnline) ConnectionState.CONNECTED else state.connection
+    CompositionLocalProvider(LocalAvailability provides availability) {
     Scaffold(
-        topBar = { TopAppBar(title = { Column { Text(tab.title, fontWeight = FontWeight.Bold); Text(connectionText(state), style = MaterialTheme.typography.labelSmall, color = connectionColor(state.connection)) } }, actions = { if (state.connection != ConnectionState.CONNECTED) IconButton(vm::reconnect) { Icon(Icons.Default.Refresh, "Reconnect") } }) },
+        topBar = { TopAppBar(title = { Column { Text(tab.title, fontWeight = FontWeight.Bold); Text(connectionText(state.copy(connection = displayConnection)), style = MaterialTheme.typography.labelSmall, color = connectionColor(displayConnection)) } }, actions = { if (displayConnection != ConnectionState.CONNECTED) IconButton(vm::reconnect) { Icon(Icons.Default.Refresh, "Reconnect") } }) },
         bottomBar = { NavigationBar { Tab.entries.forEach { item -> NavigationBarItem(selected = tab == item, onClick = { tab = item }, icon = { Icon(item.icon, null) }, label = { Text(item.title, maxLines = 1) }) } } }
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
@@ -110,6 +138,7 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
                 Tab.SETTINGS -> SettingsScreen(state, vm)
             }
         }
+    }
     }
 }
 
@@ -127,8 +156,8 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
         }
         item { SectionTitle("Favorites", if (favorites.isEmpty()) "Tap the star on a device to pin it here" else "Your everyday controls") }
         if (favorites.isEmpty()) item { EmptyPanel(Icons.Outlined.StarOutline, "Nothing pinned yet") } else items(favorites, key = { it.key }) { DeviceCard(it, vm, state.connection == ConnectionState.CONNECTED) }
-        item { SectionTitle("Recently seen", "Live updates from ${state.devices.size} discovered devices") }
-        items(state.devices.sortedByDescending { it.lastSeen }.take(5), key = { "recent:${it.key}" }) { DeviceCard(it, vm, state.connection == ConnectionState.CONNECTED) }
+        item { SectionTitle("Devices", "${state.devices.size} discovered devices · stable order") }
+        items(state.devices.filterNot { it.favorite }, key = { "device:${it.key}" }) { DeviceCard(it, vm, state.connection == ConnectionState.CONNECTED) }
     }
 }
 
@@ -151,12 +180,13 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
 
 @Composable private fun DeviceCard(device: SmartDevice, vm: MainViewModel, connected: Boolean = true) {
     var expanded by remember { mutableStateOf(false) }; var edit by remember { mutableStateOf(false) }
-    ElevatedCard(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(containerColor = if (!device.online) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .65f) else MaterialTheme.colorScheme.surface)) {
+    val displayOnline = shownOnline(device)
+    ElevatedCard(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(containerColor = if (!displayOnline) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .65f) else MaterialTheme.colorScheme.surface)) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
                     Surface(shape = RoundedCornerShape(14.dp), color = kindColor(device.kind).copy(alpha = .14f), modifier = Modifier.size(48.dp)) { Box(contentAlignment = Alignment.Center) { Icon(kindIcon(device.kind), null, tint = kindColor(device.kind)) } }
-                    Spacer(Modifier.width(12.dp)); Column { Text(device.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold); Text(listOf(device.room, freshness(device)).filter(String::isNotBlank).joinToString(" • "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    Spacer(Modifier.width(12.dp)); Column { Text(device.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold); Text(listOf(device.room, freshness(device.copy(online = displayOnline))).filter(String::isNotBlank).joinToString(" • "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 IconButton({ vm.favorite(device) }) { Icon(if (device.favorite) Icons.Default.Star else Icons.Outlined.StarOutline, "Favorite", tint = if (device.favorite) MaterialTheme.colorScheme.tertiary else LocalContentColor.current) }
                 if (device.kind !in setOf(DeviceKind.MATTER, DeviceKind.CONTROL, DeviceKind.PROJECTOR)) device.power?.let { checked ->
@@ -439,13 +469,15 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
         }
     }
     Spacer(Modifier.height(6.dp))
-    Text(if (device.online) "Online" else "Offline", style = MaterialTheme.typography.labelSmall, color = if (device.online) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error)
+    val displayOnline = shownOnline(device)
+    Text(if (displayOnline) "Online" else "Offline", style = MaterialTheme.typography.labelSmall, color = if (displayOnline) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error)
 }
 
 @Composable private fun ProjectorPanel(device: SmartDevice, vm: MainViewModel) {
     val appState by vm.state.collectAsStateWithLifecycle()
     val projector = device.projector ?: ProjectorState()
-    val available = device.explicitAvailability && device.online
+    val available = device.explicitAvailability && device.online && appState.projectorLinkAvailable
+    val displayOnline = shownOnline(device)
     val enabled = appState.connection == ConnectionState.CONNECTED && available
     val pending = appState.projectorAllOffPending
     // Mode switching and all-off stay reachable; RGB/white/motor commands are Manual only.
@@ -456,12 +488,12 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
             Spacer(Modifier.weight(1f))
             Text(
                 when {
+                    displayOnline -> "Online • reported"
                     !device.explicitAvailability -> "Waiting for availability"
-                    device.online -> "Online • reported"
                     else -> "Offline"
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (available) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                color = if (displayOnline) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
             )
         }
         Text("Mode", style = MaterialTheme.typography.labelLarge)
@@ -648,7 +680,25 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { SectionTitle("Broker", "Local network connection") }
         item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { OutlinedTextField(broker, { broker = it }, label = { Text("MQTT URI") }, singleLine = true, modifier = Modifier.fillMaxWidth()); Button({ vm.broker(broker) }, enabled = broker != state.brokerUri) { Text("Save & reconnect") }; Text("Anonymous connection • QoS 0 • retained snapshot", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } } }
-        item { SectionTitle("Diagnostics", "Safe connection details") }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    SectionTitle("Device order", "Saved locally and shared across tabs")
+                }
+                TextButton(onClick = vm::resetDeviceOrder) { Text("Reset") }
+            }
+        }
+        items(state.devices, key = { "order:${it.key}" }) { device ->
+            val index = state.devices.indexOfFirst { it.key == device.key }
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(device.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TextButton({ vm.moveDevice(device.key, -1) }, enabled = index > 0) { Text("Up") }
+                    TextButton({ vm.moveDevice(device.key, 1) }, enabled = index < state.devices.lastIndex) { Text("Down") }
+                }
+            }
+        }
+        item { SectionTitle("Diagnostics", "Actual connection status (no visual grace period)") }
         item { ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { DiagnosticRow("Status", connectionText(state)); DiagnosticRow("Devices", state.devices.size.toString()); DiagnosticRow("Recognized messages", state.recognizedTopics.toString()); DiagnosticRow("Ignored messages", state.ignoredTopics.toString()); state.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) } } } }
         item { Text("Bloodsucker ${BuildConfig.VERSION_NAME} • Payloads and raw topics stay out of the consumer interface.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
