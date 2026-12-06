@@ -1,6 +1,7 @@
 package com.bloodsucker.home.mqtt
 
 import com.bloodsucker.home.data.EsphomeLight
+import com.bloodsucker.home.data.EsphomeDiscovery
 import com.bloodsucker.home.data.ProjectorH801
 import kotlinx.coroutines.*
 import android.util.Log
@@ -38,6 +39,7 @@ class MqttClient(
         internal val DEFAULT_SUBSCRIPTIONS: List<String> =
             listOf(EsphomeLight.STATE_TOPIC, EsphomeLight.AVAILABILITY_TOPIC) +
                 ProjectorH801.prioritySubscriptions +
+                EsphomeDiscovery.priorityTopics +
                 "#"
     }
 

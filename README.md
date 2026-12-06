@@ -175,3 +175,9 @@ starts or the connection changes. The app does not optimistically update
 projector state. The three independent LedFx universes `1`, `2`, and `3` are
 preserved; all-off only uses native firmware commands and never reconfigures
 E1.31.
+
+## ESPHome auto-discovery and Air Purifier Lighting
+
+The native Air Purifier Lighting card is separate from the existing Matter fan. It uses `air-purifier/light/state` and `/command`, `air-purifier/ledfx/state` and `/command`, and `air-purifier/status`. It exposes RGB, brightness, effects, E1.31 selection and reported BME680/diagnostic telemetry. Writes require current-session online status and state is reported-only. Exact state/status subscriptions precede wildcard discovery.
+
+Conventional `<node>/<sensor|text_sensor|binary_sensor>/<entity>/state` topics are grouped into a read-only telemetry card by node. ESPHome `esphome/discover/<node>` announcements add identity metadata. Gateway-advertised writable controls remain automatically discovered via `/api/topics`; standard entity paths are grouped by node label. No arbitrary state-shaped topic authorizes a write. Custom command schemas and effect/option lists still require an explicit contract or gateway metadata. Home Assistant is not required.

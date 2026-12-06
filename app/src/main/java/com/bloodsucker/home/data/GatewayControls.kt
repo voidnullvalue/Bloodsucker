@@ -27,7 +27,7 @@ object GatewayControls {
                 // generic light/control alias for them, and never let a stale
                 // gateway snapshot shadow the native device.
                 if (topic in EsphomeLight.topics) continue
-                if (topic in ProjectorH801.topics) continue
+                if (topic in ProjectorH801.topics || EsphomeDiscovery.owns(topic)) continue
                 if (type == "wled") {
                     val id = topic.split('/').getOrNull(1)?.takeIf { it.matches(Regex("[0-9a-fA-F]{6}")) } ?: continue
                     add(SmartDevice(
@@ -56,7 +56,9 @@ object GatewayControls {
                     ?: scalar.takeIf { type.contains("color") && it.matches(Regex("#[0-9a-fA-F]{6}")) }
                 add(SmartDevice(
                     key = "control:$topic", kind = DeviceKind.CONTROL,
-                    name = item.optString("name").ifBlank { pretty(topic) }, lastSeen = item.optLong("last_seen") * 1000,
+                    name = item.optString("name").ifBlank { pretty(topic) },
+                    room = if (topic.matches(Regex("^[^/]+/(light|switch|number|fan|select|button)/[^/]+/state$"))) EsphomeDiscovery.label(topic.substringBefore('/')) else "",
+                    lastSeen = item.optLong("last_seen") * 1000,
                     readings = listOf(Reading("Value", if (type == "light") obj?.optString("state", raw) ?: raw else scalar)),
                     power = power, level = numeric?.toInt(), color = color, controlType = type,
                     stateTopic = topic, numericValue = numeric

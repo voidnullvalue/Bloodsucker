@@ -1,6 +1,7 @@
 package com.bloodsucker.home.mqtt
 
 import com.bloodsucker.home.data.EsphomeLight
+import com.bloodsucker.home.data.EsphomeDiscovery
 import com.bloodsucker.home.data.ProjectorH801
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -30,6 +31,7 @@ class MqttClientSubscriptionWireTest {
     private val expectedSubscriptionOrder =
         listOf(listOf(EsphomeLight.STATE_TOPIC), listOf(EsphomeLight.AVAILABILITY_TOPIC)) +
             ProjectorH801.prioritySubscriptions.map { listOf(it) } +
+            EsphomeDiscovery.priorityTopics.map { listOf(it) } +
             listOf(listOf("#"))
 
     @Test
@@ -63,6 +65,7 @@ class MqttClientSubscriptionWireTest {
                 }
             }
 
+            EsphomeDiscovery.priorityTopics.forEach { _ -> subscriptions += readSubscribe(input) }
             subscriptions += readSubscribe(input).also { wildcardSubscribe.countDown() }
             // The wildcard replay is deliberately flooded without a later native
             // message, mirroring a large retained replay that can miss/delay it.

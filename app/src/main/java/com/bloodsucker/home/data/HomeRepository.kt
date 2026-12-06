@@ -99,6 +99,8 @@ class HomeRepository internal constructor(
     private val metadataLoading = mutableSetOf<String>()
     private val geoRevision = AtomicLong(0)
     private val connectionEpoch = AtomicLong(0)
+    private var airAvailabilityEpoch = -1L
+    private var airOfflineEpoch = -1L
     @Volatile private var geoOfflineEpoch = -1L
     @Volatile private var projectorOfflineEpoch = -1L
     // Projector availability/mode are valid only for the current projector
@@ -150,6 +152,7 @@ class HomeRepository internal constructor(
     fun setAlias(key: String, alias: String, room: String) { prefs.putString("alias:$key", alias.trim()); prefs.putString("room:$key", room.trim()); mutable.update { s -> s.copy(devices = s.devices.map { if (it.key == key) it.copy(name = alias.ifBlank { it.name }, room = room.trim()) else it }) } }
 
     fun setPower(device: SmartDevice, on: Boolean): Boolean {
+        if (EsphomeDiscovery.isAir(device)) return publishAir(EsphomeDiscovery.COMMAND, EsphomeLight.powerPayload(on))
         if (device.kind == DeviceKind.ESPHOME) {
             return if (EsphomeLight.isGeoDevice(device)) {
                 publishGeoCommand(EsphomeLight.powerPayload(on)) { it.copy(power = on) }
@@ -173,6 +176,7 @@ class HomeRepository internal constructor(
     }
     fun setLevel(device: SmartDevice, level: Int): Boolean {
         val normalized = level.coerceIn(0, 255)
+        if (EsphomeDiscovery.isAir(device)) return EsphomeLight.brightnessPayload(level)?.let { publishAir(EsphomeDiscovery.COMMAND, it) } ?: false
         if (device.kind == DeviceKind.ESPHOME) {
             if (!EsphomeLight.isGeoDevice(device)) return false
             val payload = EsphomeLight.brightnessPayload(level) ?: return false
@@ -190,11 +194,30 @@ class HomeRepository internal constructor(
         }
     }
     fun setEsphomePercent(device: SmartDevice, percent: Int): Boolean =
-        if (EsphomeLight.isGeoDevice(device)) setLevel(device, EsphomeLight.percentToBrightness(percent)) else false
+        if (EsphomeLight.isGeoDevice(device) || EsphomeDiscovery.isAir(device)) setLevel(device, EsphomeLight.percentToBrightness(percent)) else false
     fun setEsphomeEffect(device: SmartDevice, effect: String): Boolean {
+        if (EsphomeDiscovery.isAir(device)) return EsphomeDiscovery.effectPayload(effect)?.let { publishAir(EsphomeDiscovery.COMMAND, it) } ?: false
         if (!EsphomeLight.isGeoDevice(device)) return false
         val payload = EsphomeLight.effectPayload(effect) ?: return false
         return publishGeoCommand(payload) { it.copy(effect = effect, power = true) }
+    }
+
+    fun setAirColor(device: SmartDevice, red: Int, green: Int, blue: Int): Boolean =
+        EsphomeDiscovery.isAir(device) && (ProjectorH801.rgbColorCommand(red, green, blue)?.let { publishAir(EsphomeDiscovery.COMMAND, it) } ?: false)
+
+    fun setAirLive(device: SmartDevice, enabled: Boolean): Boolean =
+        EsphomeDiscovery.isAir(device) && publishAir(EsphomeDiscovery.LIVE_COMMAND, if (enabled) "ON" else "OFF")
+
+    private fun publishAir(topic: String, payload: String): Boolean = synchronized(stateLock) {
+        val current = state.value.devices.firstOrNull { EsphomeDiscovery.isAir(it) }
+        if (topic !in EsphomeDiscovery.commands || current?.online != true ||
+            airAvailabilityEpoch != connectionEpoch.get() || state.value.connection != ConnectionState.CONNECTED) {
+            return@synchronized false
+        }
+        // Never optimistically claim a state change; wait for firmware reports.
+        runCatching { transport.publishWithCompletion(topic, payload) { ok ->
+            if (!ok) mutable.update { it.copy(lastError = "Air Purifier command could not be written.") }
+        } }.getOrDefault(false)
     }
 
     fun setProjectorRgbPower(on: Boolean): Boolean =
@@ -256,10 +279,10 @@ class HomeRepository internal constructor(
         return value.takeIf { it in range }?.let { publishValidated("${wledTopic(device)}/api", "$prefix=$it") } ?: false
     }
     fun setGeneric(device: SmartDevice, value: String): Boolean =
-        if (device.kind == DeviceKind.CONTROL && device.stateTopic !in EsphomeLight.topics && device.stateTopic !in ProjectorH801.topics) sendGatewayControl(device, value) else false
+        if (device.kind == DeviceKind.CONTROL && device.stateTopic !in EsphomeLight.topics && device.stateTopic !in ProjectorH801.topics && !EsphomeDiscovery.owns(device.stateTopic)) sendGatewayControl(device, value) else false
 
     private fun sendGatewayControl(device: SmartDevice, value: String): Boolean {
-        if (device.stateTopic.isBlank() || device.stateTopic in EsphomeLight.topics || device.stateTopic in ProjectorH801.topics) return false
+        if (device.stateTopic.isBlank() || device.stateTopic in EsphomeLight.topics || device.stateTopic in ProjectorH801.topics || EsphomeDiscovery.owns(device.stateTopic)) return false
         scope.launch(Dispatchers.IO) {
             val sent = GatewayControls.send(device.stateTopic, value)
             mutable.update { it.copy(lastError = if (sent) null else "Gateway rejected ${device.name} control") }
@@ -284,7 +307,8 @@ class HomeRepository internal constructor(
         key == EsphomeLight.KEY || key == ProjectorH801.KEY ||
             kind == DeviceKind.ESPHOME || kind == DeviceKind.PROJECTOR ||
             stateTopic in EsphomeLight.topics || stateTopic in ProjectorH801.topics ||
-            key.removePrefix("control:") in EsphomeLight.topics || key.removePrefix("control:") in ProjectorH801.topics
+            key.removePrefix("control:") in EsphomeLight.topics || key.removePrefix("control:") in ProjectorH801.topics ||
+            EsphomeDiscovery.owns(stateTopic) || EsphomeDiscovery.owns(key.removePrefix("control:"))
     private fun wledTopic(device: SmartDevice) = wledMqttTopic(device.key)
     private fun matterCommand(device: SmartDevice, command: Int): Boolean {
         val parts = device.key.removePrefix("matter:").split(':').mapNotNull(String::toIntOrNull); if (parts != listOf(1, 1)) return false
@@ -517,6 +541,10 @@ class HomeRepository internal constructor(
         cancelProjectorQueue()
         synchronized(stateLock) {
             if (connected) connectionEpoch.incrementAndGet()
+            airAvailabilityEpoch = -1L
+            mutable.update { current -> current.copy(devices = current.devices.map {
+                if (EsphomeDiscovery.isAir(it)) it.copy(online = false, explicitAvailability = false) else it
+            }) }
             // With no dedicated projector transport the projector shares this
             // connection, so its session/epochs must follow the wildcard link.
             if (dedicatedProjectorTransport == null) projectConnectionChangedLocked(connected)
@@ -556,7 +584,12 @@ class HomeRepository internal constructor(
         val now = clock()
         val result = TopicDiscovery.parse(topic, bytes, now)
         synchronized(stateLock) {
-            result.device?.takeIf { it.kind == DeviceKind.ESPHOME }?.let { incoming ->
+            result.device?.takeIf { EsphomeDiscovery.isAir(it) && it.explicitAvailability }?.let { incoming ->
+                airAvailabilityEpoch = connectionEpoch.get()
+                if (!incoming.online) airOfflineEpoch = connectionEpoch.get()
+                else if (!retained || airOfflineEpoch != connectionEpoch.get()) airOfflineEpoch = -1L
+            }
+            result.device?.takeIf { EsphomeLight.isGeoDevice(it) }?.let { incoming ->
                 geoRevision.incrementAndGet()
                 if (incoming.explicitAvailability) {
                     if (incoming.online) {
@@ -618,7 +651,18 @@ class HomeRepository internal constructor(
         if ((new.kind == DeviceKind.ESPHOME || new.kind == DeviceKind.PROJECTOR) && retained) new.copy(lastSeen = 0L) else new
     } else {
         val inheritedName = if ((new.name.startsWith("WLED ") || new.name.startsWith("Kasa KL125 ")) && !old.name.startsWith("WLED ") && !old.name.startsWith("Kasa KL125 ")) old.name else new.name
-        if (new.kind == DeviceKind.ESPHOME) {
+        if (EsphomeDiscovery.isAir(new)) {
+            val ignoreRetainedOnline = new.explicitAvailability && retained && new.online && airOfflineEpoch == connectionEpoch.get()
+            new.copy(
+                name = inheritedName,
+                readings = (old.readings.associateBy { it.label } + new.readings.associateBy { it.label }).values.toList(),
+                power = new.power ?: old.power, level = new.level ?: old.level, color = new.color ?: old.color,
+                effect = new.effect ?: old.effect, liveMode = new.liveMode ?: old.liveMode,
+                online = if (new.explicitAvailability && !ignoreRetainedOnline) new.online else old.online,
+                explicitAvailability = old.explicitAvailability || new.explicitAvailability,
+                lastSeen = if (retained) old.lastSeen else new.lastSeen
+            )
+        } else if (new.kind == DeviceKind.ESPHOME) {
             val ignoreRetainedOnline = new.explicitAvailability && retained && new.online && geoOfflineEpoch == connectionEpoch.get()
             new.copy(
                 name = inheritedName,
