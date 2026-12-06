@@ -172,6 +172,7 @@ class HomeRepository internal constructor(
     fun setAlias(key: String, alias: String, room: String) { prefs.putString("alias:$key", alias.trim()); prefs.putString("room:$key", room.trim()); mutable.update { s -> s.copy(devices = s.devices.map { if (it.key == key) it.copy(name = alias.ifBlank { it.name }, room = room.trim()) else it }) } }
 
     fun setPower(device: SmartDevice, on: Boolean): Boolean {
+        if (device.kind == DeviceKind.CONTROL) return setGeneric(device, if (on) "on" else "off")
         if (EsphomeDiscovery.isAir(device)) return publishAir(EsphomeDiscovery.COMMAND, EsphomeLight.powerPayload(on))
         if (device.kind == DeviceKind.ESPHOME) {
             return if (EsphomeLight.isGeoDevice(device)) {
@@ -183,7 +184,7 @@ class HomeRepository internal constructor(
         DeviceKind.KASA -> publishValidated(kasaMqttTopic(device.key) + "/set", if (on) "ON" else "OFF")
         DeviceKind.SWITCH -> publishValidated("gateway/device/${device.key.substringAfter(':')}/switch/set", if (on) "on" else "off")
         DeviceKind.MATTER -> matterCommand(device, if (on) 1 else 0)
-        DeviceKind.CONTROL -> sendGatewayControl(device, if (on) "on" else "off")
+        DeviceKind.CONTROL -> setGeneric(device, if (on) "on" else "off")
         else -> false
         }
         mutable.update { current ->
@@ -209,7 +210,7 @@ class HomeRepository internal constructor(
                 val (node, endpoint) = device.key.removePrefix("matter:").split(':').map(String::toInt)
                 if (node != 1 || endpoint != 1 || level !in 0..100) false else publishValidated("matter/rpc/request", JSONObject().put("id", "android-${UUID.randomUUID()}").put("operation", "write").put("node_id", node).put("endpoint", endpoint).put("cluster", 514).put("attribute", 2).put("value", level).toString())
             }
-            DeviceKind.CONTROL -> sendGatewayControl(device, level.toString())
+            DeviceKind.CONTROL -> setGeneric(device, level.toString())
             else -> false
         }
     }
@@ -298,11 +299,22 @@ class HomeRepository internal constructor(
         val range = if (prefix == "PL") 1..250 else if (prefix == "TT") 0..65000 else 0..255
         return value.takeIf { it in range }?.let { publishValidated("${wledTopic(device)}/api", "$prefix=$it") } ?: false
     }
-    fun setGeneric(device: SmartDevice, value: String): Boolean =
-        if (device.kind == DeviceKind.CONTROL && device.stateTopic !in EsphomeLight.topics && device.stateTopic !in ProjectorH801.topics && !EsphomeDiscovery.owns(device.stateTopic)) sendGatewayControl(device, value) else false
-
+    fun setGeneric(device: SmartDevice, value: String): Boolean {
+        val current = state.value.devices.firstOrNull { it.key == device.key && it.kind == DeviceKind.CONTROL } ?: return false
+        if (!current.online || state.value.connection != ConnectionState.CONNECTED) return false
+        if (current.stateTopic in EsphomeLight.topics || current.stateTopic in ProjectorH801.topics ||
+            (EsphomeDiscovery.owns(current.stateTopic) && !GatewayControls.nativeMaintenance(current))) return false
+        if (current.directMqtt) {
+            val payload = GatewayControls.directPayload(current, value) ?: return false
+            return publishValidated(current.commandTopic, payload)
+        }
+        if (current.controlType == "button" && (!GatewayControls.maintenanceTopic(current.stateTopic) || value != "press")) return false
+        if (GatewayControls.nativeMaintenance(current) && state.value.devices.none { EsphomeDiscovery.isAir(it) && it.online && it.explicitAvailability }) return false
+        return sendGatewayControl(current, value)
+    }
     private fun sendGatewayControl(device: SmartDevice, value: String): Boolean {
-        if (device.stateTopic.isBlank() || device.stateTopic in EsphomeLight.topics || device.stateTopic in ProjectorH801.topics || EsphomeDiscovery.owns(device.stateTopic)) return false
+        if (device.stateTopic.isBlank() || device.stateTopic in EsphomeLight.topics || device.stateTopic in ProjectorH801.topics ||
+            (EsphomeDiscovery.owns(device.stateTopic) && !GatewayControls.nativeMaintenance(device))) return false
         scope.launch(Dispatchers.IO) {
             val sent = GatewayControls.send(device.stateTopic, value)
             mutable.update { it.copy(lastError = if (sent) null else "Gateway rejected ${device.name} control") }
@@ -329,11 +341,11 @@ class HomeRepository internal constructor(
         controls.filter { it.kind == DeviceKind.WLED }.forEach { loadWledMetadata(it.key.substringAfter(':')) }
     }
     private fun SmartDevice.isNativeGatewayDuplicate(): Boolean =
-        key == EsphomeLight.KEY || key == ProjectorH801.KEY ||
+        !GatewayControls.nativeMaintenance(this) && (key == EsphomeLight.KEY || key == ProjectorH801.KEY ||
             kind == DeviceKind.ESPHOME || kind == DeviceKind.PROJECTOR ||
             stateTopic in EsphomeLight.topics || stateTopic in ProjectorH801.topics ||
             key.removePrefix("control:") in EsphomeLight.topics || key.removePrefix("control:") in ProjectorH801.topics ||
-            EsphomeDiscovery.owns(stateTopic) || EsphomeDiscovery.owns(key.removePrefix("control:"))
+            EsphomeDiscovery.owns(stateTopic) || EsphomeDiscovery.owns(key.removePrefix("control:")))
     private fun wledTopic(device: SmartDevice) = wledMqttTopic(device.key)
     private fun matterCommand(device: SmartDevice, command: Int): Boolean {
         val parts = device.key.removePrefix("matter:").split(':').mapNotNull(String::toIntOrNull); if (parts != listOf(1, 1)) return false
