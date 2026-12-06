@@ -1,6 +1,7 @@
 package com.bloodsucker.home.discovery
 
 import com.bloodsucker.home.data.EsphomeLight
+import com.bloodsucker.home.data.EsphomeDiscovery
 import com.bloodsucker.home.data.ProjectorH801
 import com.bloodsucker.home.model.*
 import org.json.JSONArray
@@ -25,6 +26,10 @@ object TopicDiscovery {
     fun parse(topic: String, bytes: ByteArray, now: Long = System.currentTimeMillis()): DiscoveryResult {
         if (topic.startsWith("\$SYS/") || secret.containsMatchIn(topic) || bytes.size > 64 * 1024) return DiscoveryResult()
         val payload = bytes.toString(Charsets.UTF_8).trim()
+        if (EsphomeDiscovery.owns(topic)) {
+            return DiscoveryResult(EsphomeDiscovery.parseAir(topic, payload, now), recognized = true)
+        }
+        EsphomeDiscovery.parseTelemetry(topic, payload, now)?.let { return DiscoveryResult(it, recognized = true) }
         ProjectorH801.parseTopic(topic, payload)?.let { parsed ->
             // Command topics and invalid/partial fields are recognized without
             // creating a device or replaying a retained command.

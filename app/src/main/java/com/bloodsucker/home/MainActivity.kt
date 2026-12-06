@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.bloodsucker.home.data.EsphomeLight
+import com.bloodsucker.home.data.EsphomeDiscovery
 import com.bloodsucker.home.data.HomeRepository
 import com.bloodsucker.home.data.ProjectorH801
 import com.bloodsucker.home.model.*
@@ -60,6 +61,8 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
     fun setLevel(d: SmartDevice, value: Int) = repository.setLevel(d, value)
     fun geoPercent(d: SmartDevice, percent: Int) = repository.setEsphomePercent(d, percent)
     fun geoEffect(d: SmartDevice, effect: String) = repository.setEsphomeEffect(d, effect)
+    fun airColor(d: SmartDevice, r: Int, g: Int, b: Int) = repository.setAirColor(d, r, g, b)
+    fun airLive(d: SmartDevice, on: Boolean) = repository.setAirLive(d, on)
     fun projectorRgbPower(on: Boolean) = repository.setProjectorRgbPower(on)
     fun projectorRgbBrightness(brightness: Int) = repository.setProjectorRgbBrightness(brightness)
     fun projectorRgbColor(red: Int, green: Int, blue: Int) = repository.setProjectorRgbColor(red, green, blue)
@@ -130,7 +133,7 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
 }
 
 @Composable private fun ClimateScreen(state: AppState, vm: MainViewModel) {
-    val devices = state.devices.filter { it.kind in setOf(DeviceKind.GOVEE, DeviceKind.WEATHER, DeviceKind.SENSOR) || (it.kind == DeviceKind.MATTER && it.readings.any { r -> r.label in setOf("Temperature", "Humidity", "Air quality") }) }
+    val devices = state.devices.filter { it.kind in setOf(DeviceKind.GOVEE, DeviceKind.WEATHER, DeviceKind.SENSOR) || EsphomeDiscovery.isAir(it) || (it.kind == DeviceKind.MATTER && it.readings.any { r -> r.label in setOf("Temperature", "Humidity", "Air quality") }) }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (state.forecasts.isNotEmpty()) { item { SectionTitle("Forecast", "Automatically discovered") }; item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { state.forecasts.take(3).forEach { f -> ElevatedCard(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) { Text(f.date.ifBlank { "Day ${f.index + 1}" }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold); Spacer(Modifier.height(8.dp)); Text("${f.high}° / ${f.low}°", style = MaterialTheme.typography.titleMedium); if (f.sunrise.isNotBlank()) Text("↑ ${f.sunrise}", style = MaterialTheme.typography.labelSmall) } } } } }
         }
@@ -185,6 +188,7 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
                     if (device.kind == DeviceKind.WLED) WledPanel(device, vm)
                     else if (device.kind == DeviceKind.KASA) KasaPanel(device, vm)
+                    else if (EsphomeDiscovery.isAir(device)) AirPurifierPanel(device, vm, connected && device.online)
                     else if (device.kind == DeviceKind.ESPHOME) GeoLightPanel(device, vm, connected && device.online)
                     else if (device.kind == DeviceKind.PROJECTOR) ProjectorPanel(device, vm)
                     else device.level?.let { current ->
@@ -367,6 +371,38 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
             drawCircle(Color.White, fieldMarkerRadius, marker, style = Stroke(fieldMarkerStroke))
             drawCircle(Color.Black, (fieldMarkerRadius * 4f / 3f).coerceAtMost(12.dp.toPx()), marker, style = Stroke((fieldMarkerStroke / 3f).coerceAtLeast(1.dp.toPx())))
         }
+    }
+}
+
+@Composable private fun AirPurifierPanel(device: SmartDevice, vm: MainViewModel, enabled: Boolean) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton({ vm.setPower(device, true) }, enabled = enabled) { Text("Light on") }
+        FilledTonalButton({ vm.setPower(device, false) }, enabled = enabled) { Text("Light off") }
+    }
+    Text("LedFx / E1.31: " + when (device.liveMode) { true -> "On"; false -> "Off"; null -> "Not reported" })
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton({ vm.airLive(device, true) }, enabled = enabled) { Text("Live mode") }
+        FilledTonalButton({ vm.airLive(device, false) }, enabled = enabled) { Text("Standalone") }
+    }
+    var brightness by remember(device.level) { mutableFloatStateOf(EsphomeLight.brightnessToPercent(device.level ?: 0).toFloat()) }
+    Text(if (device.level == null) "Brightness not reported" else "Brightness ${brightness.roundToInt()}%")
+    Slider(brightness, { brightness = it }, enabled = enabled, onValueChangeFinished = { vm.geoPercent(device, brightness.roundToInt()) }, valueRange = 0f..100f)
+    val rgb = device.color?.removePrefix("#")?.toIntOrNull(16)?.let { RgbColor(it shr 16 and 255, it shr 8 and 255, it and 255) }
+    ProjectorColorPicker(ProjectorLight(color = rgb), enabled) { r, g, b -> vm.airColor(device, r, g, b) }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton({ open = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+            Text("Effect: " + (device.effect ?: "Not reported"))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            EsphomeDiscovery.effects.forEach { effect ->
+                DropdownMenuItem(text = { Text(effect) }, onClick = { open = false; vm.geoEffect(device, effect) }, enabled = enabled)
+            }
+        }
+    }
+    if (device.readings.isNotEmpty()) {
+        Text("Sensors and diagnostics", style = MaterialTheme.typography.labelLarge)
+        ReadingGrid(device.readings)
     }
 }
 

@@ -58,7 +58,8 @@ data class SmartDevice(
     val numericValue: Double? = null,
     val effect: String? = null,
     val explicitAvailability: Boolean = false,
-    val projector: ProjectorState? = null
+    val projector: ProjectorState? = null,
+    val liveMode: Boolean? = null
 )
 
 data class Forecast(val index: Int, val date: String = "", val high: String = "", val low: String = "", val sunrise: String = "", val sunset: String = "")
