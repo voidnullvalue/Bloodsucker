@@ -72,5 +72,6 @@ data class AppState(
     val recognizedTopics: Int = 0,
     val ignoredTopics: Int = 0,
     val lastError: String? = null,
-    val projectorAllOffPending: Boolean = false
+    val projectorAllOffPending: Boolean = false,
+    val projectorLinkAvailable: Boolean = false
 )
