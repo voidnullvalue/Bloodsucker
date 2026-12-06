@@ -3,6 +3,10 @@ package com.bloodsucker.home
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.bloodsucker.home.data.DeviceSearch
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -122,15 +126,52 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun App(vm: MainViewModel = model()) {
     val state by vm.state.collectAsStateWithLifecycle(); var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    fun closeSearch() { searchOpen = false; searchQuery = "" }
+    BackHandler(enabled = searchOpen) { closeSearch() }
     val availability by vm.availability.collectAsStateWithLifecycle()
     val displayConnection = if (availability.brokerOnline) ConnectionState.CONNECTED else state.connection
     CompositionLocalProvider(LocalAvailability provides availability) {
     Scaffold(
-        topBar = { TopAppBar(title = { Column { Text(tab.title, fontWeight = FontWeight.Bold); Text(connectionText(state.copy(connection = displayConnection)), style = MaterialTheme.typography.labelSmall, color = connectionColor(displayConnection)) } }, actions = { if (displayConnection != ConnectionState.CONNECTED) IconButton(vm::reconnect) { Icon(Icons.Default.Refresh, "Reconnect") } }) },
-        bottomBar = { NavigationBar { Tab.entries.forEach { item -> NavigationBarItem(selected = tab == item, onClick = { tab = item }, icon = { Icon(item.icon, null) }, label = { Text(item.title, maxLines = 1) }) } } }
+        topBar = {
+            if (searchOpen) {
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { focus.requestFocus() }
+                TopAppBar(
+                    navigationIcon = { IconButton({ closeSearch() }) { Icon(Icons.Default.ArrowBack, "Close search") } },
+                    title = {
+                        OutlinedTextField(
+                            value = searchQuery, onValueChange = { searchQuery = it },
+                            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                            placeholder = { Text("Search all devices") }, singleLine = true,
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) IconButton({ searchQuery = "" }) { Icon(Icons.Default.Close, "Clear search") }
+                            }
+                        )
+                    }
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(tab.title, fontWeight = FontWeight.Bold)
+                            Text(connectionText(state.copy(connection = displayConnection)), style = MaterialTheme.typography.labelSmall, color = connectionColor(displayConnection))
+                        }
+                    },
+                    actions = {
+                        IconButton({ searchOpen = true }) { Icon(Icons.Default.Search, "Search all devices") }
+                        if (displayConnection != ConnectionState.CONNECTED) IconButton(vm::reconnect) { Icon(Icons.Default.Refresh, "Reconnect") }
+                    }
+                )
+            }
+        },
+        bottomBar = { if (!searchOpen) NavigationBar { Tab.entries.forEach { item -> NavigationBarItem(selected = tab == item, onClick = { tab = item }, icon = { Icon(item.icon, null) }, label = { Text(item.title, maxLines = 1) }) } } }
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            when (tab) {
+            if (searchOpen) {
+                GlobalSearchScreen(state, vm, searchQuery)
+            } else when (tab) {
                 Tab.HOME -> HomeScreen(state, vm)
                 Tab.LIGHTS -> DeviceList(state.devices.filter { it.kind == DeviceKind.WLED || it.kind == DeviceKind.KASA || it.kind == DeviceKind.ESPHOME }, "No lights yet", vm, state.connection == ConnectionState.CONNECTED)
                 Tab.CLIMATE -> ClimateScreen(state, vm)
@@ -139,6 +180,21 @@ private enum class Tab(val title: String, val icon: ImageVector) { HOME("Home", 
             }
         }
     }
+    }
+}
+
+@Composable private fun GlobalSearchScreen(state: AppState, vm: MainViewModel, query: String) {
+    val matches = remember(state.devices, query) { DeviceSearch.filter(state.devices, query) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().imePadding(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item { SectionTitle("All devices", "${matches.size} of ${state.devices.size} devices") }
+        if (matches.isEmpty()) {
+            item { EmptyPanel(Icons.Default.Search, if (state.devices.isEmpty()) "No devices discovered yet" else "No matching devices") }
+        }
+        items(matches, key = { it.key }) { DeviceCard(it, vm, state.connection == ConnectionState.CONNECTED) }
     }
 }
 

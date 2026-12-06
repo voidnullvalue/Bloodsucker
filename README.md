@@ -14,7 +14,7 @@ explicit H801 projector.
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
-Current development version: **0.1.13** (version code 14).
+Current development version: **0.1.14** (version code 15).
 
 The broker URI can be changed from Settings. The app currently connects while
 its process is alive, rebuilds its state from retained messages, and stores its
@@ -187,3 +187,7 @@ Conventional `<node>/<sensor|text_sensor|binary_sensor>/<entity>/state` topics a
 Device lists use persistent identity ordering rather than last-seen timestamps. The Home screen lists favorites separately and all remaining devices in stable order. Settings → Device order lets you move devices up or down and reset to the default (favorites first, then stable identity). Explicitly moved devices keep their position across app restarts and temporarily missing devices keep their saved slots; newly discovered devices appear after saved entries.
 
 After a known-online state, the visible broker status has a 4-second grace period and device availability has a 5-second grace period; recovery is immediate on the next presentation sample. Actual connection and device state, native control guards, and MQTT reconnect/queue behavior are unchanged. Settings diagnostics show raw connection state. The dedicated projector link is also tracked independently.
+
+## Global search
+
+Tap the search icon in the top app bar from any tab. Search opens a single list of all discovered devices, including offline devices, with their existing controls. Search matches names and aliases, room names, stable identifiers, device types, control names, measurement labels and available effect names. Multiple terms may match different fields; results retain the saved device order. Clear the query to see all devices or use Back to return to the previous tab. Search does not change device ordering, availability, or command authorization.
