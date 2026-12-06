@@ -191,3 +191,7 @@ After a known-online state, the visible broker status has a 4-second grace perio
 ## Global search
 
 Tap the search icon in the top app bar from any tab. Search opens a single list of all discovered devices, including offline devices, with their existing controls. Search matches names and aliases, room names, stable identifiers, device types, control names, measurement labels and available effect names. Multiple terms may match different fields; results retain the saved device order. Clear the query to see all devices or use Back to return to the previous tab. Search does not change device ordering, availability, or command authorization.
+
+## Compact dashboard (0.2.0)
+
+The unified list has global search, category filters, compact power controls, device sheets, and long-press options for pinning, hiding, renaming and quick actions. The arrangement icon opens drag reorder with edge scrolling and accessible move actions. Existing ordering is migrated by physical-device identity. Gateway effect and maintenance catalogs are cached; ambiguous multi-light catalogs are not assigned to the wrong entity. Select and text controls require explicit writable metadata with an exact command topic, and select options must be supplied. The current gateway does not expose all such metadata. Existing native projector safeguards remain in force.

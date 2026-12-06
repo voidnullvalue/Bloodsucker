@@ -87,7 +87,9 @@ class HomeRepository internal constructor(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val mutable = MutableStateFlow(AppState(brokerUri = prefs.getString("broker", DEFAULT_BROKER) ?: DEFAULT_BROKER, dashboard = DashboardStorage.decode(prefs.getString("dashboard", null))))
+    private val mutable = MutableStateFlow(AppState(brokerUri = prefs.getString("broker", DEFAULT_BROKER) ?: DEFAULT_BROKER, dashboard = DashboardStorage.decode(prefs.getString("dashboard", null)).let { stored ->
+        if (prefs.getString("dashboard", null) == null) stored.copy(order = DeviceOrdering.decode(prefs.getString("deviceOrder", null)).map(DashboardModel::legacyGroupKey).distinct()) else stored
+    }))
     val state: StateFlow<AppState> = mutable.asStateFlow()
     private val clientId = prefs.getString("clientId", null) ?: "bloodsucker-android-${UUID.randomUUID()}".also { prefs.putString("clientId", it) }
     private val transport = transportFactory(scope).also { it.setListener(::connectionChanged, ::messageReceived) }

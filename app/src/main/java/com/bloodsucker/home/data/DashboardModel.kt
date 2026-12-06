@@ -23,13 +23,13 @@ internal data class DashboardGroup(
         ?: members.first()
     val controls get() = members.filter { it.kind == DeviceKind.CONTROL }
     val readings get() = members.filter { it.kind != DeviceKind.CONTROL }.flatMap { it.readings }.distinctBy { it.label }
-    val lights get() = members.any { it.kind in setOf(DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.PROJECTOR) || it.controlType == "light" }
+    val lights get() = members.any { it.kind in setOf(DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.PROJECTOR) || it.controlType in setOf("light", "rtx2070") }
     val climate get() = members.any { it.kind in setOf(DeviceKind.GOVEE, DeviceKind.WEATHER) } ||
         readings.any { r -> DashboardModel.environmental(r.label) }
     val powerDevice: SmartDevice? get() {
         val p = primary
         if (p.kind in setOf(DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.MATTER, DeviceKind.SWITCH)) return p
-        val lights = controls.filter { it.controlType == "light" }
+        val lights = controls.filter { it.controlType in setOf("light", "rtx2070") }
         return lights.singleOrNull() ?: controls.singleOrNull { controls.size == 1 && it.controlType in setOf("switch", "scroll-power", "fan") }
     }
     fun reportedPower(): Boolean? = powerDevice?.let { it.power ?: if (it.kind == DeviceKind.WLED) it.level?.let { level -> level > 0 } else null }
@@ -50,6 +50,11 @@ internal object DashboardModel {
         return device.key
     }
 
+    fun legacyGroupKey(key: String): String = when {
+        key.startsWith("esphome-telemetry:") -> "esphome:" + key.substringAfter(':')
+        key.startsWith("control:") -> groupKey(SmartDevice(key, DeviceKind.CONTROL, key, stateTopic = key.removePrefix("control:")))
+        else -> key
+    }
     fun groups(devices: List<SmartDevice>, prefs: DashboardPreferences): List<DashboardGroup> {
         val rank = prefs.order.withIndex().associate { it.value to it.index }
         return devices.groupBy(::groupKey).map { (key, members) ->
@@ -106,7 +111,9 @@ internal object DashboardModel {
             p.kind == DeviceKind.PROJECTOR -> listOf(QuickChoice("all-off", "All off"), QuickChoice("streaming", "LedFx"))
             p.kind == DeviceKind.WAKE -> listOf(QuickChoice("wake", "Wake"))
             p.kind == DeviceKind.KASA -> (1..4).map { QuickChoice("kasa:$it", "Preset $it") }
-            else -> emptyList()
+            else -> group.controls.filter { it.controlType == "light" && it.controlOptions.isNotEmpty() }.flatMap { d ->
+                d.controlOptions.map { QuickChoice("generic-effect:${d.key}:$it", it) }
+            }
         }
     }
 

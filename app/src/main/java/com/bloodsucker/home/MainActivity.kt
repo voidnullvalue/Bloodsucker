@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -177,7 +178,7 @@ private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() 
             else -> { searching = false; query = "" }
         }
     }
-    val candidates = remember(groups, filter, searching, query) {
+    val candidates = remember(groups, filter, searching, query, state.dashboard.showWeather) {
         if (searching) groups.filter { DashboardModel.search(it, query) }
         else groups.filter { DashboardModel.matches(it, filter) && (it.primary.kind != DeviceKind.WEATHER || state.dashboard.showWeather) }
     }
@@ -317,6 +318,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
         choice.id == "wake" -> vm.wake(p)
         choice.id.startsWith("preset:") -> choice.id.substringAfter(':').toIntOrNull()?.let { vm.wledApi(p, "PL", it) }
         choice.id.startsWith("effect:") -> vm.geoEffect(p, choice.id.substringAfter(':'))
+        choice.id.startsWith("generic-effect:") -> group.controls.firstOrNull { d -> choice.id.startsWith("generic-effect:${d.key}:") }?.let { d -> vm.generic(d, "effect:" + choice.id.removePrefix("generic-effect:${d.key}:")) }
         choice.id.startsWith("kasa:") -> choice.id.substringAfter(':').toIntOrNull()?.let { vm.kasaPreset(p, it) }
     }
 }
@@ -363,6 +365,9 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
         if (diagnostic.isNotEmpty()) Collapsible("Diagnostics") {
             diagnostic.forEach { r -> DiagnosticRow(r.label, r.value) }
         }
+        if (p.kind == DeviceKind.WEATHER && state.forecasts.isNotEmpty()) Collapsible("Forecast") {
+            state.forecasts.forEach { f -> DiagnosticRow(f.date.ifBlank { "Day ${f.index + 1}" }, "${f.high}° / ${f.low}°") }
+        }
         val maintenance = group.controls.filter { it.controlType == "button" }
         if (maintenance.isNotEmpty()) Collapsible("Maintenance") {
             maintenance.forEach { d -> key(d.key) { GenericControlPanel(d, vm, connected && d.online) } }
@@ -408,6 +413,8 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
     var dragged by remember { mutableStateOf<String?>(null) }
     var dragY by remember { mutableFloatStateOf(0f) }
     val currentKeys by rememberUpdatedState(keys)
+    val edgePx = with(LocalDensity.current) { 56.dp.toPx() }
+    val scrollPx = with(LocalDensity.current) { 12.dp.toPx() }
     fun persist() {
         val snapshot = order.toList()
         vm.dashboard { it.copy(order = DashboardModel.reorder(it.order, snapshot)) }
@@ -424,7 +431,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
         val target = list.layoutInfo.visibleItemsInfo.minByOrNull { kotlin.math.abs(dragY - (it.offset + it.size / 2f)) }?.index ?: return
         move(key, target, false)
     }
-    LaunchedEffect(keys.toSet()) {
+    LaunchedEffect(keys.toSet(), dragged) {
         if (dragged == null) {
             order.retainAll(keys.toSet()); order.addAll(keys.filterNot { it in order })
         }
@@ -432,10 +439,9 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
     LaunchedEffect(dragged) {
         while (dragged != null && isActive) {
             val layout = list.layoutInfo
-            val edge = 72f
             val delta = when {
-                dragY < layout.viewportStartOffset + edge -> -16f
-                dragY > layout.viewportEndOffset - edge -> 16f
+                dragY < layout.viewportStartOffset + edgePx -> -scrollPx
+                dragY > layout.viewportEndOffset - edgePx -> scrollPx
                 else -> 0f
             }
             if (delta != 0f) { list.scrollBy(delta); moveToPointer() }
@@ -449,6 +455,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
                 vm.resetDeviceOrder()
                 vm.dashboard { it.copy(order = emptyList()) }
                 order.clear(); order.addAll(currentKeys.sorted())
+                persist()
             }) { Text("Reset") }
         }
         LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth()) {
