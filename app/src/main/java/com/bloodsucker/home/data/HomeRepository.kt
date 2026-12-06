@@ -87,7 +87,7 @@ class HomeRepository internal constructor(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val mutable = MutableStateFlow(AppState(brokerUri = prefs.getString("broker", DEFAULT_BROKER) ?: DEFAULT_BROKER))
+    private val mutable = MutableStateFlow(AppState(brokerUri = prefs.getString("broker", DEFAULT_BROKER) ?: DEFAULT_BROKER, dashboard = DashboardStorage.decode(prefs.getString("dashboard", null))))
     val state: StateFlow<AppState> = mutable.asStateFlow()
     private val clientId = prefs.getString("clientId", null) ?: "bloodsucker-android-${UUID.randomUUID()}".also { prefs.putString("clientId", it) }
     private val transport = transportFactory(scope).also { it.setListener(::connectionChanged, ::messageReceived) }
@@ -98,6 +98,7 @@ class HomeRepository internal constructor(
     private val projectorTransport: HomeTransport get() = dedicatedProjectorTransport ?: transport
     @Volatile private var customDeviceOrder = DeviceOrdering.decode(prefs.getString("deviceOrder", null))
     private val metadataLoading = mutableSetOf<String>()
+    private val metadataLastFetch = mutableMapOf<String, Long>()
     private val geoRevision = AtomicLong(0)
     private val connectionEpoch = AtomicLong(0)
     private var airAvailabilityEpoch = -1L
@@ -162,6 +163,11 @@ class HomeRepository internal constructor(
         customDeviceOrder = emptyList()
         prefs.putString("deviceOrder", DeviceOrdering.encode(customDeviceOrder))
         mutable.update { it.copy(devices = it.devices.sortedDevices()) }
+    }
+    fun updateDashboard(transform: (DashboardPreferences) -> DashboardPreferences) = synchronized(stateLock) {
+        val next = transform(state.value.dashboard)
+        prefs.putString("dashboard", DashboardStorage.encode(next))
+        mutable.update { it.copy(dashboard = next) }
     }
     fun setAlias(key: String, alias: String, room: String) { prefs.putString("alias:$key", alias.trim()); prefs.putString("room:$key", room.trim()); mutable.update { s -> s.copy(devices = s.devices.map { if (it.key == key) it.copy(name = alias.ifBlank { it.name }, room = room.trim()) else it }) } }
 
@@ -653,13 +659,17 @@ class HomeRepository internal constructor(
         }
     }
     private fun loadWledMetadata(id: String) {
-        synchronized(metadataLoading) { if (!metadataLoading.add(id)) return }
+        synchronized(metadataLoading) {
+            val now = System.nanoTime() / 1_000_000L
+            if (metadataLastFetch[id]?.let { now - it < 60_000L } == true || !metadataLoading.add(id)) return
+            metadataLastFetch[id] = now
+        }
         scope.launch(Dispatchers.IO) {
-            val meta = wledFetch(id.lowercase())
+            val meta = runCatching { wledFetch(id.lowercase()) }.getOrDefault(WledMetadata())
             mutable.update { state -> state.copy(devices = state.devices.map { d ->
                 if (d.key != "wled:${id.uppercase()}") d else d.copy(
                     name = prefs.getString("alias:${d.key}", null)?.takeIf(String::isNotBlank) ?: meta.name.ifBlank { d.name },
-                    wledControls = meta.controls.takeIf { it.effects.isNotEmpty() || it.palettes.isNotEmpty() || it.presets.isNotEmpty() }
+                    wledControls = meta.controls.takeIf { it.effects.isNotEmpty() || it.palettes.isNotEmpty() || it.presets.isNotEmpty() } ?: d.wledControls
                 )
             }) }
             synchronized(metadataLoading) { metadataLoading.remove(id) }
