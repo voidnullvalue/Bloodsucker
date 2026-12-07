@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Bloodsucker.Starting" parent="Theme.Bloodsucker">
+        <item name="android:windowBackground">#110E17</item>
+        <item name="android:windowSplashScreenBackground">#110E17</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/bloodsucker_mark</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

@@ -31,8 +31,8 @@ internal class OfflineGrace(private val graceMs: Long) {
 }
 
 internal class AvailabilityTracker(
-    private val brokerGraceMs: Long = 4_000L,
-    private val deviceGraceMs: Long = 5_000L
+    private val brokerGraceMs: Long = 15_000L,
+    private val deviceGraceMs: Long = 30_000L
 ) {
     private val broker = OfflineGrace(brokerGraceMs)
     private val devices = mutableMapOf<String, OfflineGrace>()
