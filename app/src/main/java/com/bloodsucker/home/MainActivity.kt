@@ -1,6 +1,9 @@
 package com.bloodsucker.home
 
 import android.os.Bundle
+import android.widget.Toast
+import kotlinx.coroutines.Job
+import com.bloodsucker.home.ui.PendingValue
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -116,14 +119,55 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
     }
     private val notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
     internal val messages = notices.asSharedFlow()
+    private var lastAcceptedNotice: Long? = null
+    private val bufferedPower = mutableMapOf<String, Job>()
+    private fun acceptedNotice(message: String = "Command submitted") {
+        val now = SystemClock.elapsedRealtime()
+        if (lastAcceptedNotice?.let { now - it < 750L } != true) {
+            lastAcceptedNotice = now
+            notices.tryEmit(message)
+        }
+    }
+    internal fun unconfirmed() { notices.tryEmit("Device state not confirmed") }
     private fun report(sent: Boolean): Boolean {
-        if (!sent) notices.tryEmit("Command not sent. Check device availability.")
+        if (sent) acceptedNotice() else notices.tryEmit("Command not sent. Check device availability.")
         return sent
     }
     fun dashboard(change: (DashboardPreferences) -> DashboardPreferences) = repository.updateDashboard(change)
     fun moveDevice(key: String, direction: Int) = repository.moveDevice(key, direction)
     fun resetDeviceOrder() = repository.resetDeviceOrder()
-    fun setPower(d: SmartDevice, on: Boolean) = report(repository.setPower(d, on))
+    fun setPower(d: SmartDevice, on: Boolean): Boolean {
+        bufferedPower.remove(d.key)?.cancel()
+        val raw = repository.state.value
+        // Only absolute, idempotent light power commands may survive a brief
+        // broker interruption. Never queue gateway, projector, wake or maintenance.
+        if (raw.connection != ConnectionState.CONNECTED &&
+            presentation.value.availability.brokerOnline &&
+            presentation.value.availability.devices[d.key] == true &&
+            d.kind in setOf(DeviceKind.WLED, DeviceKind.KASA)) {
+            val broker = raw.brokerUri
+            val deadline = SystemClock.elapsedRealtime() + 5_000L
+            bufferedPower[d.key] = viewModelScope.launch {
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    delay(100)
+                    val current = repository.state.value
+                    if (current.brokerUri != broker) return@launch
+                    if (SystemClock.elapsedRealtime() >= deadline) break
+                    if (current.connection == ConnectionState.CONNECTED) {
+                        val device = current.devices.firstOrNull { it.key == d.key && it.kind == d.kind && it.online }
+                        if (device != null) {
+                            report(repository.setPower(device, on))
+                            return@launch
+                        }
+                    }
+                }
+                notices.tryEmit("Command expired before reconnect")
+            }
+            acceptedNotice("Command queued for reconnect")
+            return true
+        }
+        return report(repository.setPower(d, on))
+    }
     fun setLevel(d: SmartDevice, value: Int) = report(repository.setLevel(d, value))
     fun geoPercent(d: SmartDevice, percent: Int) = report(repository.setEsphomePercent(d, percent))
     fun geoEffect(d: SmartDevice, effect: String) = report(repository.setEsphomeEffect(d, effect))
@@ -147,7 +191,11 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
     fun generic(d: SmartDevice, value: String) = report(repository.setGeneric(d, value))
     fun favorite(d: SmartDevice) = repository.toggleFavorite(d.key)
     fun alias(d: SmartDevice, name: String, room: String) = repository.setAlias(d.key, name, room)
-    fun broker(uri: String) = repository.setBroker(uri)
+    fun broker(uri: String) {
+        bufferedPower.values.forEach { it.cancel() }
+        bufferedPower.clear()
+        repository.setBroker(uri)
+    }
     fun reconnect() = repository.connect()
 }
 
@@ -159,6 +207,7 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
 }
 
 private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() }
+private val LocalUnconfirmed = compositionLocalOf<() -> Unit> { {} }
 @Composable private fun shownOnline(device: SmartDevice): Boolean =
     LocalAvailability.current.devices[device.key] ?: device.online
 
@@ -176,16 +225,22 @@ private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() 
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
-    val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    var activeToast by remember { mutableStateOf<Toast?>(null) }
+    fun showNotice(message: String) {
+        activeToast?.cancel()
+        activeToast = Toast.makeText(context, message, Toast.LENGTH_SHORT).also { it.show() }
+    }
+    DisposableEffect(Unit) { onDispose { activeToast?.cancel() } }
     val connected = state.connection == ConnectionState.CONNECTED
     val displayConnected = connected || availability.brokerOnline
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it, duration = SnackbarDuration.Short) } }
+    LaunchedEffect(Unit) { vm.messages.collect { showNotice(it) } }
     LaunchedEffect(state.lastError) {
         val error = state.lastError ?: return@LaunchedEffect
         if (error.contains("command", true) || error.contains("control", true) ||
             error.contains("manual", true) || error.contains("rejected", true)) {
-            snackbar.showSnackbar(error, duration = SnackbarDuration.Short)
+            showNotice(error)
         }
     }
     BackHandler(enabled = selected == null && (arranging || settings || searching)) {
@@ -199,9 +254,8 @@ private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() 
         if (searching) groups.filter { DashboardModel.search(it, query) }
         else groups.filter { DashboardModel.matches(it, filter) && (it.primary.kind != DeviceKind.WEATHER || state.dashboard.showWeather) }
     }
-    CompositionLocalProvider(LocalAvailability provides availability) {
+    CompositionLocalProvider(LocalAvailability provides availability, LocalUnconfirmed provides vm::unconfirmed) {
         Scaffold(
-            snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 if (searching && !settings && !arranging) {
                     val focus = remember { FocusRequester() }
@@ -257,7 +311,7 @@ private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() 
                         LazyColumn(Modifier.fillMaxSize().imePadding(), state = listState, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                             if (candidates.isEmpty()) item { Text(if (searching) "No matching devices" else "No devices in this view", Modifier.padding(16.dp)) }
                             items(candidates, key = { it.key }) { group ->
-                                CompactDeviceRow(group, state.dashboard.quick[group.key], connected, vm,
+                                CompactDeviceRow(group, state.dashboard.quick[group.key], displayConnected, vm,
                                     open = { selected = group.key }, edit = { editing = group.key })
                                 HorizontalDivider()
                             }
@@ -311,12 +365,14 @@ private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() 
                     color = if (online) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
             }
         }
-        if (quick != null) TextButton({ runQuick(group, quick, vm) }, enabled = connected && p.online, contentPadding = PaddingValues(horizontal = 6.dp)) {
+        if (quick != null) TextButton({ runQuick(group, quick, vm) }, enabled = connected && online, contentPadding = PaddingValues(horizontal = 6.dp)) {
             Text(quick.label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 88.dp))
         } else if (p.kind == DeviceKind.WAKE) {
             TextButton({ vm.wake(p) }, enabled = connected) { Text("Wake") }
         }
-        if (power != null && powerDevice != null) Switch(power, { vm.setPower(powerDevice, it) }, enabled = connected && powerDevice.online)
+        if (power != null && powerDevice != null) key(powerDevice.key) {
+            OptimisticSwitch(power, connected && shownOnline(powerDevice)) { vm.setPower(powerDevice, it) }
+        }
         else IconButton(open) { Icon(Icons.Default.ChevronRight, "Device controls") }
     }
 }
@@ -345,7 +401,8 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
 @Composable private fun DeviceDetails(group: DashboardGroup, state: AppState, vm: MainViewModel, edit: () -> Unit) {
     val p = group.primary
     val connected = state.connection == ConnectionState.CONNECTED
-    val enabled = connected && p.online
+    val displayConnected = connected || LocalAvailability.current.brokerOnline
+    val enabled = displayConnected && shownOnline(p)
     val ordinary = remember(group) { group.controls.filterNot { it.controlType == "button" } }
     val maintenance = remember(group) { group.controls.filter { it.controlType == "button" } }
     val measurements = remember(group) { group.readings.filterNot { DashboardModel.diagnostic(it.label) ||
@@ -392,7 +449,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
             }
         }
         items(ordinary, key = { "control:" + it.key }, contentType = { it.controlType }) { d ->
-            Column { GenericControlPanel(d, vm, connected && d.online) }
+            Column { GenericControlPanel(d, vm, displayConnected && shownOnline(d)) }
         }
         if (measurements.isNotEmpty()) {
             item(key = "readings-header") {
@@ -565,10 +622,27 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
     }
 }
 
-@Composable private fun PowerRow(label: String, power: Boolean?, enabled: Boolean, send: (Boolean) -> Unit) {
+/** Keep requested values separate from repository state; the latest request owns
+ * a fixed confirmation window, even if older MQTT reports arrive meanwhile. */
+@Composable private fun OptimisticSwitch(reported: Boolean, enabled: Boolean, send: (Boolean) -> Boolean) {
+    var pending by remember { mutableStateOf<PendingValue<Boolean>?>(null) }
+    val latestReported by rememberUpdatedState(reported)
+    val unconfirmed = LocalUnconfirmed.current
+    LaunchedEffect(pending) {
+        val request = pending ?: return@LaunchedEffect
+        delay((request.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        if (request.unconfirmed(latestReported)) unconfirmed()
+        pending = null
+    }
+    Switch(pending?.value ?: reported, { value ->
+        pending = if (send(value)) PendingValue(value, SystemClock.elapsedRealtime() + 8_000L) else null
+    }, enabled = enabled)
+}
+
+@Composable private fun PowerRow(label: String, power: Boolean?, enabled: Boolean, send: (Boolean) -> Boolean) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        if (power != null) Switch(power, send, enabled = enabled)
+        if (power != null) OptimisticSwitch(power, enabled, send)
         else {
             TextButton({ send(true) }, enabled = enabled) { Text("On") }
             TextButton({ send(false) }, enabled = enabled) { Text("Off") }
@@ -578,16 +652,20 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
 
 /** Device reports cannot snap the slider back while a gesture is in progress. */
 @Composable private fun CompactSlider(label: String, reported: Int?, range: IntRange, enabled: Boolean,
-                                     suffix: String = "", send: (Int) -> Unit) {
+                                     suffix: String = "", send: (Int) -> Boolean) {
     var local by remember { mutableFloatStateOf((reported ?: range.first).coerceIn(range).toFloat()) }
     var dragging by remember { mutableStateOf(false) }
-    var pending by remember { mutableStateOf<Int?>(null) }
+    var pending by remember { mutableStateOf<PendingValue<Int>?>(null) }
+    val latestReported by rememberUpdatedState(reported)
+    val unconfirmed = LocalUnconfirmed.current
+    LaunchedEffect(pending) {
+        val request = pending ?: return@LaunchedEffect
+        delay((request.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        if (request.unconfirmed(latestReported)) unconfirmed()
+        pending = null
+    }
     LaunchedEffect(reported, dragging, pending) {
-        if (!dragging) {
-            if (pending != null && reported != pending) delay(1500)
-            if (reported != null) local = reported.coerceIn(range).toFloat()
-            pending = null
-        }
+        if (!dragging && pending == null && reported != null) local = reported.coerceIn(range).toFloat()
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.widthIn(min = 80.dp, max = 104.dp), style = MaterialTheme.typography.bodyMedium)
@@ -595,9 +673,9 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
             enabled = enabled, valueRange = range.first.toFloat()..range.last.toFloat(),
             onValueChangeFinished = {
                 val value = local.roundToInt().coerceIn(range)
-                pending = value
+                pending = if (send(value)) PendingValue(value, SystemClock.elapsedRealtime() + 8_000L) else null
+                if (pending == null) local = (reported ?: range.first).coerceIn(range).toFloat()
                 dragging = false
-                send(value)
             })
         Text(if (reported == null && !dragging && pending == null) "—" else "${local.roundToInt()}$suffix",
             Modifier.widthIn(min = 42.dp), style = MaterialTheme.typography.labelMedium)

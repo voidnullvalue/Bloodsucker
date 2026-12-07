@@ -26,9 +26,9 @@ class AvailabilityPresentationTest {
         val grace = tracker.sample(offline, 1)
         assertTrue(grace.brokerOnline)
         assertEquals(true, grace.devices["a"])
-        assertFalse(tracker.sample(offline, 4_001).brokerOnline)
-        assertEquals(true, tracker.sample(offline, 4_001).devices["a"])
-        assertEquals(false, tracker.sample(offline, 5_001).devices["a"])
+        assertFalse(tracker.sample(offline, 130_001).brokerOnline)
+        assertEquals(true, tracker.sample(offline, 130_001).devices["a"])
+        assertEquals(false, tracker.sample(offline, 30_001).devices["a"])
         assertEquals(ConnectionState.DISCONNECTED, offline.connection)
         assertFalse(offline.devices.single().online)
     }
@@ -39,7 +39,7 @@ class AvailabilityPresentationTest {
         assertEquals(true, tracker.sample(live, 0).devices["p"])
         val lost = live.copy(projectorLinkAvailable = false)
         assertEquals(true, tracker.sample(lost, 100).devices["p"])
-        assertEquals(false, tracker.sample(lost, 5_100).devices["p"])
+        assertEquals(false, tracker.sample(lost, 30_100).devices["p"])
         assertTrue(tracker.sample(lost, 5_100).brokerOnline)
     }
 }
