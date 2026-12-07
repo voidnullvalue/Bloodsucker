@@ -656,18 +656,26 @@ class HomeRepository internal constructor(
                 if (!result.recognized) return@update current.copy(ignoredTopics = current.ignoredTopics + 1)
                 var devices = current.devices
                 result.device?.let { incoming ->
-                    val old = devices.firstOrNull { it.key == incoming.key }
+                    val oldIndex = devices.indexOfFirst { it.key == incoming.key }
+                    val old = devices.getOrNull(oldIndex)
                     val alias = prefs.getString("alias:${incoming.key}", null)
                     val room = prefs.getString("room:${incoming.key}", "") ?: ""
                     val fav = incoming.key in prefs.getStringSet("favorites", emptySet())
                     val merged = merge(old, incoming, retained)
                     val personalized = merged.copy(name = alias?.takeIf(String::isNotBlank) ?: merged.name, room = room, favorite = fav)
-                    devices = devices.filterNot { it.key == incoming.key } + personalized
+                    // Sort only when membership or a sort key changes. Telemetry
+                    // updates do not change device order; replace the existing slot.
+                    if (old == null) {
+                        devices = (devices + personalized).sortedDevices()
+                    } else if (old != personalized) {
+                        val updated = devices.toMutableList().apply { set(oldIndex, personalized) }
+                        devices = if (old.favorite != personalized.favorite) updated.sortedDevices() else updated
+                    }
                     if (incoming.kind == DeviceKind.WLED) loadWledMetadata(incoming.key.substringAfter(':'))
                 }
                 var forecasts = current.forecasts
                 result.forecast?.let { f -> val old = forecasts.firstOrNull { it.index == f.index }; val merged = Forecast(f.index, f.date.ifBlank { old?.date.orEmpty() }, f.high.ifBlank { old?.high.orEmpty() }, f.low.ifBlank { old?.low.orEmpty() }, f.sunrise.ifBlank { old?.sunrise.orEmpty() }, f.sunset.ifBlank { old?.sunset.orEmpty() }); forecasts = (forecasts.filterNot { it.index == f.index } + merged).sortedBy { it.index } }
-                current.copy(devices = devices.sortedDevices(), forecasts = forecasts, recognizedTopics = current.recognizedTopics + 1)
+                current.copy(devices = devices, forecasts = forecasts, recognizedTopics = current.recognizedTopics + 1)
             }
             if (result.device?.kind == DeviceKind.PROJECTOR) projectorRevision.update { it + 1 }
         }

@@ -21,8 +21,8 @@ internal data class DashboardGroup(
         ?: members.firstOrNull { it.controlType == "light" }
         ?: members.firstOrNull { it.kind == DeviceKind.SENSOR }
         ?: members.first()
-    val controls get() = members.filter { it.kind == DeviceKind.CONTROL }
-    val readings get() = members.filter { it.kind != DeviceKind.CONTROL }.flatMap { it.readings }.distinctBy { it.label }
+    val controls = members.filter { it.kind == DeviceKind.CONTROL }
+    val readings = members.filter { it.kind != DeviceKind.CONTROL }.flatMap { it.readings }.distinctBy { it.label }
     val lights get() = members.any { it.kind in setOf(DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.PROJECTOR) || it.controlType in setOf("light", "rtx2070") }
     val climate get() = members.any { it.kind in setOf(DeviceKind.GOVEE, DeviceKind.WEATHER) } ||
         readings.any { r -> DashboardModel.environmental(r.label) }
@@ -33,6 +33,25 @@ internal data class DashboardGroup(
         return lights.singleOrNull() ?: controls.singleOrNull { controls.size == 1 && it.controlType in setOf("switch", "scroll-power", "fan") }
     }
     fun reportedPower(): Boolean? = powerDevice?.let { it.power ?: if (it.kind == DeviceKind.WLED) it.level?.let { level -> level > 0 } else null }
+}
+
+/** Presentation-thread cache: retain unchanged group identities for Compose skipping. */
+internal class DashboardGroupCache {
+    private var previousDevices: List<SmartDevice>? = null
+    private var previousPreferences: DashboardPreferences? = null
+    private var previousGroups: List<DashboardGroup> = emptyList()
+
+    fun groups(devices: List<SmartDevice>, prefs: DashboardPreferences): List<DashboardGroup> {
+        if (devices === previousDevices && prefs == previousPreferences) return previousGroups
+        val oldByKey = previousGroups.associateBy { it.key }
+        val next = DashboardModel.groups(devices, prefs).map { group ->
+            oldByKey[group.key]?.takeIf { it == group } ?: group
+        }
+        previousDevices = devices
+        previousPreferences = prefs
+        if (next != previousGroups) previousGroups = next
+        return previousGroups
+    }
 }
 
 internal data class QuickChoice(val id: String, val label: String)

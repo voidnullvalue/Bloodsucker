@@ -8,6 +8,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import com.bloodsucker.home.data.DashboardModel
 import com.bloodsucker.home.data.DashboardGroup
+import com.bloodsucker.home.data.DashboardGroupCache
 import com.bloodsucker.home.data.DashboardFilter
 import com.bloodsucker.home.data.QuickChoice
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -66,6 +67,7 @@ import com.bloodsucker.home.ui.AvailabilityPresentation
 import com.bloodsucker.home.ui.AvailabilityTracker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.bloodsucker.home.data.EsphomeLight
@@ -85,16 +87,30 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); enableEdgeToEdge(); setContent { BloodsuckerTheme { App() } } }
 }
 
+internal data class DashboardSnapshot(
+    val state: AppState,
+    val groups: List<DashboardGroup>,
+    val availability: AvailabilityPresentation
+)
+
 class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle.ViewModel() {
-    val state = repository.state
     private val tracker = AvailabilityTracker()
-    private val visibleAvailability = MutableStateFlow(tracker.sample(state.value, SystemClock.elapsedRealtime()))
-    internal val availability = visibleAvailability.asStateFlow()
+    private val groupCache = DashboardGroupCache()
+    private fun snapshot(): DashboardSnapshot {
+        val state = repository.state.value
+        return DashboardSnapshot(state, groupCache.groups(state.devices, state.dashboard),
+            tracker.sample(state, SystemClock.elapsedRealtime()))
+    }
+    private val presentation = MutableStateFlow(snapshot())
+    internal val dashboardSnapshot = presentation.asStateFlow()
     init {
-        viewModelScope.launch {
+        // The repository still processes every packet and validates commands against
+        // authoritative state. Only presentation is sampled; never debounce ingestion
+        // or wait for a quiet period (a busy node may never provide one).
+        viewModelScope.launch(Dispatchers.Default) {
             while (isActive) {
-                visibleAvailability.value = tracker.sample(state.value, SystemClock.elapsedRealtime())
-                delay(200L)
+                delay(100L)
+                presentation.value = snapshot()
             }
         }
     }
@@ -148,9 +164,10 @@ private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun App(vm: MainViewModel = model()) {
-    val state by vm.state.collectAsStateWithLifecycle()
-    val availability by vm.availability.collectAsStateWithLifecycle()
-    val groups = remember(state.devices, state.dashboard) { DashboardModel.groups(state.devices, state.dashboard) }
+    val snapshot by vm.dashboardSnapshot.collectAsStateWithLifecycle()
+    val state = snapshot.state
+    val availability = snapshot.availability
+    val groups = snapshot.groups
     var filter by rememberSaveable { mutableStateOf(DashboardFilter.ALL) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -252,7 +269,7 @@ private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() 
         val group = groups.firstOrNull { it.key == selected }
         if (group != null) {
             ModalBottomSheet(onDismissRequest = { selected = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)) {
-                DeviceDetails(group, state, vm, edit = { editing = group.key })
+                key(group.key) { DeviceDetails(group, state, vm, edit = { editing = group.key }) }
             }
         }
         groups.firstOrNull { it.key == editing }?.let { g ->
@@ -278,7 +295,9 @@ private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() 
         if (group.lights && p.level != null) add("${percent(p)}%")
         if (isEmpty()) add(if (group.controls.isNotEmpty()) "${group.controls.size} controls" else p.kind.name.lowercase().replaceFirstChar(Char::uppercase))
     }.joinToString(" · ")
-    val quick = DashboardModel.quickChoices(group).firstOrNull { it.id == quickId }
+    val quick = remember(group, quickId) {
+        quickId?.let { id -> DashboardModel.quickChoices(group).firstOrNull { it.id == id } }
+    }
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).combinedDeviceClick(open, edit).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (group.lights) Icons.Outlined.Lightbulb else kindIcon(p.kind), null, Modifier.size(24.dp), tint = kindColor(p.kind))
@@ -327,52 +346,87 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
     val p = group.primary
     val connected = state.connection == ConnectionState.CONNECTED
     val enabled = connected && p.online
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding().imePadding().padding(bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(group.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                if (!shownOnline(p)) Text("Offline", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                else if (group.room.isNotBlank()) Text(group.room, style = MaterialTheme.typography.bodySmall)
+    val ordinary = remember(group) { group.controls.filterNot { it.controlType == "button" } }
+    val maintenance = remember(group) { group.controls.filter { it.controlType == "button" } }
+    val measurements = remember(group) { group.readings.filterNot { DashboardModel.diagnostic(it.label) ||
+        (group.lights && it.label in setOf("Effect", "Palette", "Preset", "Speed", "Intensity", "Brightness", "Color")) } }
+    val diagnostic = remember(group) { group.readings.filter { DashboardModel.diagnostic(it.label) } }
+    var diagnosticsOpen by rememberSaveable { mutableStateOf(false) }
+    var forecastOpen by rememberSaveable { mutableStateOf(false) }
+    var maintenanceOpen by rememberSaveable { mutableStateOf(false) }
+    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.85f).dp
+    // A busy ESPHome node can expose dozens of text fields, sliders and readings.
+    // Compose only visible rows and preserve identity when new state arrives.
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight).navigationBarsPadding().imePadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        item(key = "header", contentType = "header") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(group.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    if (!shownOnline(p)) Text("Offline", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                    else if (group.room.isNotBlank()) Text(group.room, style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton(edit) { Icon(Icons.Default.MoreVert, "Device options") }
             }
-            IconButton(edit) { Icon(Icons.Default.MoreVert, "Device options") }
         }
-        when (p.kind) {
-            DeviceKind.WLED -> CompactWled(p, vm, enabled)
-            DeviceKind.KASA -> CompactKasa(p, vm, enabled)
-            DeviceKind.ESPHOME -> CompactEsphome(p, vm, enabled)
-            DeviceKind.PROJECTOR -> CompactProjector(p, state, vm)
-            DeviceKind.MATTER -> {
-                PowerRow("Power", p.power, enabled) { vm.setPower(p, it) }
-                p.level?.let { CompactSlider("Fan speed", it, 0..100, enabled, "%") { v -> vm.setLevel(p, v) } }
+        if (p.kind !in setOf(DeviceKind.CONTROL, DeviceKind.SENSOR, DeviceKind.GOVEE, DeviceKind.WEATHER)) {
+            item(key = "native", contentType = "native") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    when (p.kind) {
+                        DeviceKind.WLED -> CompactWled(p, vm, enabled)
+                        DeviceKind.KASA -> CompactKasa(p, vm, enabled)
+                        DeviceKind.ESPHOME -> CompactEsphome(p, vm, enabled)
+                        DeviceKind.PROJECTOR -> CompactProjector(p, state, vm)
+                        DeviceKind.MATTER -> {
+                            PowerRow("Power", p.power, enabled) { vm.setPower(p, it) }
+                            p.level?.let { CompactSlider("Fan speed", it, 0..100, enabled, "%") { v -> vm.setLevel(p, v) } }
+                        }
+                        DeviceKind.SWITCH -> PowerRow("Power", p.power, enabled) { vm.setPower(p, it) }
+                        DeviceKind.WAKE -> Button({ vm.wake(p) }, enabled = connected) { Text("Wake") }
+                        else -> Unit
+                    }
+                }
             }
-            DeviceKind.SWITCH -> PowerRow("Power", p.power, enabled) { vm.setPower(p, it) }
-            DeviceKind.WAKE -> Button({ vm.wake(p) }, enabled = connected) { Text("Wake") }
-            else -> Unit
         }
-        val ordinary = group.controls.filterNot { it.controlType == "button" }
-        ordinary.forEach { d ->
-            key(d.key) { GenericControlPanel(d, vm, connected && d.online) }
+        items(ordinary, key = { "control:" + it.key }, contentType = { it.controlType }) { d ->
+            Column { GenericControlPanel(d, vm, connected && d.online) }
         }
-        val measurements = group.readings.filterNot { DashboardModel.diagnostic(it.label) ||
-            (group.lights && it.label in setOf("Effect", "Palette", "Preset", "Speed", "Intensity", "Brightness", "Color")) }
         if (measurements.isNotEmpty()) {
-            HorizontalDivider()
-            Text("Readings", style = MaterialTheme.typography.titleSmall)
-            measurements.forEach { r -> DiagnosticRow(r.label, r.value) }
+            item(key = "readings-header") {
+                Column {
+                    HorizontalDivider()
+                    Text("Readings", style = MaterialTheme.typography.titleSmall)
+                }
+            }
+            items(measurements, key = { "reading:" + it.label }, contentType = { "reading" }) { r -> DiagnosticRow(r.label, r.value) }
         }
-        val diagnostic = group.readings.filter { DashboardModel.diagnostic(it.label) }
-        if (diagnostic.isNotEmpty()) Collapsible("Diagnostics") {
-            diagnostic.forEach { r -> DiagnosticRow(r.label, r.value) }
+        if (diagnostic.isNotEmpty()) {
+            item(key = "diagnostics-header") { DetailSectionHeader("Diagnostics", diagnosticsOpen) { diagnosticsOpen = !diagnosticsOpen } }
+            if (diagnosticsOpen) items(diagnostic, key = { "diagnostic:" + it.label }, contentType = { "reading" }) { r -> DiagnosticRow(r.label, r.value) }
         }
-        if (p.kind == DeviceKind.WEATHER && state.forecasts.isNotEmpty()) Collapsible("Forecast") {
-            state.forecasts.forEach { f -> DiagnosticRow(f.date.ifBlank { "Day ${f.index + 1}" }, "${f.high}° / ${f.low}°") }
+        if (p.kind == DeviceKind.WEATHER && state.forecasts.isNotEmpty()) {
+            item(key = "forecast-header") { DetailSectionHeader("Forecast", forecastOpen) { forecastOpen = !forecastOpen } }
+            if (forecastOpen) items(state.forecasts, key = { "forecast:" + it.index }, contentType = { "reading" }) { f ->
+                DiagnosticRow(f.date.ifBlank { "Day ${f.index + 1}" }, "${f.high}° / ${f.low}°")
+            }
         }
-        val maintenance = group.controls.filter { it.controlType == "button" }
-        if (maintenance.isNotEmpty()) Collapsible("Maintenance") {
-            maintenance.forEach { d -> key(d.key) { GenericControlPanel(d, vm, connected && d.online) } }
+        if (maintenance.isNotEmpty()) {
+            item(key = "maintenance-header") { DetailSectionHeader("Maintenance", maintenanceOpen) { maintenanceOpen = !maintenanceOpen } }
+            if (maintenanceOpen) items(maintenance, key = { "maintenance:" + it.key }, contentType = { "button" }) { d ->
+                GenericControlPanel(d, vm, connected && d.online)
+            }
         }
-        if (!p.supported) Text("Measurements are not decoded for this device.", style = MaterialTheme.typography.bodySmall)
+        if (!p.supported) item(key = "unsupported") { Text("Measurements are not decoded for this device.", style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+@Composable private fun DetailSectionHeader(title: String, open: Boolean, toggle: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = toggle), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+        Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (open) "Collapse" else "Expand")
     }
 }
 
@@ -570,7 +624,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
     }
     if (open) {
         var query by remember { mutableStateOf("") }
-        val matches = options.filter { it.second.contains(query, ignoreCase = true) }
+        val matches = remember(options, query) { options.filter { it.second.contains(query, ignoreCase = true) } }
         AlertDialog(onDismissRequest = { open = false }, title = { Text(label) }, text = {
             Column {
                 if (options.size > 8) OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true)
@@ -650,7 +704,7 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
                 }
             }
             d.controlType == "number" -> {
-                var input by remember { mutableStateOf(d.numericValue?.toString().orEmpty()) }
+                var input by rememberSaveable { mutableStateOf(d.numericValue?.toString().orEmpty()) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(input, { input = it }, label = { Text(label) }, singleLine = true, modifier = Modifier.weight(1f), enabled = enabled)
                     TextButton({ vm.generic(d, input) }, enabled = enabled && input.toDoubleOrNull()?.isFinite() == true) { Text("Set") }
@@ -658,7 +712,7 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
             }
             d.controlType.contains("color") -> ColorRow(rgb(d.color), enabled) { r,g,b -> vm.generic(d, RgbColor(r,g,b).toHex()) }
             d.controlType.contains("text") -> {
-                var input by remember { mutableStateOf(d.readings.firstOrNull()?.value.orEmpty()) }
+                var input by rememberSaveable { mutableStateOf(d.readings.firstOrNull()?.value.orEmpty()) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(input, { input = it.take(240) }, label = { Text(label) }, singleLine = true, modifier = Modifier.weight(1f), enabled = enabled)
                     TextButton({ vm.generic(d, input) }, enabled = enabled) { Text("Send") }

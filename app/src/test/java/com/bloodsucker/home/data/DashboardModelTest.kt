@@ -33,6 +33,19 @@ class DashboardModelTest {
         assertTrue(DashboardModel.matches(groups.last(), DashboardFilter.PINNED))
         assertEquals(listOf("esphome:filament-lamp", "absent", "govee:AA"), DashboardModel.reorder(p.order, groups.reversed().map { it.key }))
     }
+    @Test fun presentationCacheKeepsUnchangedGroupIdentity() {
+        val cache = DashboardGroupCache()
+        val prefs = DashboardPreferences()
+        val devices = listOf(sensor, light, display, govee)
+        val initial = cache.groups(devices, prefs)
+        assertSame(initial, cache.groups(devices, prefs))
+        val next = cache.groups(listOf(sensor.copy(readings = listOf(Reading("Temperature", "71°F"))), light, display, govee), prefs)
+        assertNotSame(initial.first(), next.first())
+        assertSame(initial.last(), next.last())
+        assertEquals("71°F", next.first().readings.single().value)
+        val renamed = cache.groups(devices, prefs.copy(names = mapOf("govee:AA" to "Bedroom sensor")))
+        assertEquals("Bedroom sensor", renamed.last().name)
+    }
     @Test fun diagnosticsAloneAreNotClimate() {
         val g = DashboardModel.groups(listOf(sensor.copy(readings = listOf(Reading("Wi-Fi RSSI", "-42")))), DashboardPreferences()).single()
         assertFalse(g.climate)
