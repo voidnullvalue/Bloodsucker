@@ -6,4 +6,9 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
+    <style name="Theme.Bloodsucker.Starting" parent="Theme.Bloodsucker">
+        <item name="android:windowBackground">@drawable/bloodsucker_starting</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
 </resources>

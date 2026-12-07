@@ -32,6 +32,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withStyle
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -87,7 +95,35 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); enableEdgeToEdge(); setContent { BloodsuckerTheme { App() } } }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.Theme_Bloodsucker)
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val repository = (application as BloodsuckerApp).repository
+        setContent {
+            BloodsuckerTheme {
+                // Show the branded image only during initial connection startup.
+                // Never hold the UI open just to display branding, or wait indefinitely.
+                var starting by rememberSaveable {
+                    mutableStateOf(savedInstanceState == null &&
+                        repository.state.value.connection == ConnectionState.CONNECTING)
+                }
+                LaunchedEffect(Unit) {
+                    if (starting) {
+                        withTimeoutOrNull(1200L) {
+                            repository.state.first { it.connection != ConnectionState.CONNECTING }
+                        }
+                        starting = false
+                    }
+                }
+                if (starting) {
+                    Box(Modifier.fillMaxSize().background(Color(0xFF110E17)), contentAlignment = Alignment.Center) {
+                        Image(painterResource(R.drawable.bloodsucker_splash), "Bloodsucker", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    }
+                } else App()
+            }
+        }
+    }
 }
 
 internal data class DashboardSnapshot(
@@ -271,7 +307,13 @@ private val LocalUnconfirmed = compositionLocalOf<() -> Unit> { {} }
                 } else {
                     TopAppBar(
                         navigationIcon = { if (settings || arranging) IconButton({ settings = false; arranging = false }) { Icon(Icons.Default.ArrowBack, "Back") } },
-                        title = { Text(if (settings) "Settings" else if (arranging) "Arrange devices" else "Bloodsucker", style = MaterialTheme.typography.titleLarge) },
+                        title = {
+                            if (settings || arranging) Text(if (settings) "Settings" else "Arrange devices", style = MaterialTheme.typography.titleLarge)
+                            else Text(buildAnnotatedString {
+                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)) { append("Blood") }
+                                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("sucker") }
+                            }, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
                         actions = {
                             if (arranging) TextButton({ arranging = false }) { Text("Done") }
                             else if (!settings) {
@@ -949,4 +991,4 @@ private fun freshness(d: SmartDevice): String { if (!d.online) return "Offline";
 private fun kindIcon(k: DeviceKind) = when (k) { DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME -> Icons.Outlined.Lightbulb; DeviceKind.PROJECTOR -> Icons.Outlined.Videocam; DeviceKind.GOVEE -> Icons.Outlined.Thermostat; DeviceKind.MATTER -> Icons.Outlined.Air; DeviceKind.SWITCH -> Icons.Outlined.ToggleOn; DeviceKind.WEATHER -> Icons.Outlined.WbSunny; DeviceKind.SENSOR -> Icons.Outlined.Sensors; DeviceKind.WAKE -> Icons.Outlined.Computer; DeviceKind.CONTROL -> Icons.Outlined.Tune }
 private fun kindColor(k: DeviceKind) = when (k) { DeviceKind.WLED -> Color(0xFFFF8A34); DeviceKind.KASA -> Color(0xFFFF8A34); DeviceKind.ESPHOME -> Color(0xFFF59E0B); DeviceKind.PROJECTOR -> Color(0xFF7C3AED); DeviceKind.GOVEE -> Color(0xFF0D9488); DeviceKind.MATTER -> Color(0xFF7C3AED); DeviceKind.SWITCH -> Color(0xFF2563EB); DeviceKind.WEATHER -> Color(0xFFE9A700); DeviceKind.SENSOR -> Color(0xFF0891B2); DeviceKind.WAKE -> Color(0xFF475569); DeviceKind.CONTROL -> Color(0xFFDB2777) }
 
-@Composable private fun BloodsuckerTheme(content: @Composable () -> Unit) { val dark = androidx.compose.foundation.isSystemInDarkTheme(); MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFFFB77B), secondary = Color(0xFF6DD6CA)) else lightColorScheme(primary = Color(0xFF8B3F00), secondary = Color(0xFF006B62), background = Color(0xFFFFF8F4)), typography = Typography(), content = content) }
+@Composable private fun BloodsuckerTheme(content: @Composable () -> Unit) { val dark = androidx.compose.foundation.isSystemInDarkTheme(); MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFFF8298), onPrimary = Color(0xFF570017), primaryContainer = Color(0xFF850C31), onPrimaryContainer = Color(0xFFFFD9DF), secondary = Color(0xFFB5C8E1), background = Color(0xFF141119), surface = Color(0xFF19151E)) else lightColorScheme(primary = Color(0xFFB41539), onPrimary = Color.White, primaryContainer = Color(0xFFFFD9DF), onPrimaryContainer = Color(0xFF42000E), secondary = Color(0xFF495E79), background = Color(0xFFFFF8FA), surface = Color(0xFFFFF8FA)), typography = Typography(), content = content) }
