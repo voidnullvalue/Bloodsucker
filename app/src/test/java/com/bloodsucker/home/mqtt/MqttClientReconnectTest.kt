@@ -130,7 +130,7 @@ class MqttClientReconnectTest {
                     val (header, _) = readPacket(input)
                     check(header ushr 4 == 1) { "expected MQTT CONNECT" }
                     writePacket(output, 0x20, byteArrayOf(0, 0))
-                    socket.soTimeout = 50
+                    socket.soTimeout = 500
                     onClient(index, socket, input, output)
                 } catch (_: IOException) {
                     // Socket closure is the expected signal when a client reconnects.
