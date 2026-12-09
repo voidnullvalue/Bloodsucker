@@ -72,7 +72,7 @@ class MqttClient(
     @Volatile private var attempting = false
     @Volatile private var requestedUri: String? = null
     @Volatile private var requestedClientId: String? = null
-    @Volatile private var lastPingResponseAt = 0L
+    @Volatile private var lastPingResponseAt: Long? = null
     private val workerLock = Any()
     private val workerGeneration = AtomicLong(0)
     private val reconnectRequests = Channel<Unit>(Channel.CONFLATED)
@@ -94,12 +94,13 @@ class MqttClient(
                 return
             }
 
-            val staleForegroundSession = connected && lastPingResponseAt > 0L &&
-                monotonicNow() - lastPingResponseAt > timing.pingIntervalMs + timing.pingTimeoutMs
+            val lastResponse = lastPingResponseAt
+            val staleForegroundSession = connected && lastResponse != null &&
+                monotonicNow() - lastResponse > timing.pingIntervalMs + timing.pingTimeoutMs
             if (changed || staleForegroundSession) {
                 connected = false
                 attempting = false
-                lastPingResponseAt = 0L
+                lastPingResponseAt = null
                 reconnectRequests.trySend(Unit)
                 closeSocket()
                 onState(false, null)
@@ -120,7 +121,7 @@ class MqttClient(
             }
             connected = false
             attempting = false
-            lastPingResponseAt = 0L
+            lastPingResponseAt = null
             reconnectRequests.trySend(Unit)
             closeSocket()
             onState(false, null)
@@ -131,11 +132,11 @@ class MqttClient(
         running = true
         connected = false
         attempting = false
-        lastPingResponseAt = 0L
+        lastPingResponseAt = null
         while (reconnectRequests.tryReceive().isSuccess) { }
         val generation = workerGeneration.incrementAndGet()
         onState(false, null)
-        worker = scope.launch(ioDispatcher) { connectionLoop(generation) }
+        worker = scope.launch(Dispatchers.IO) { connectionLoop(generation) }
     }
 
     private suspend fun connectionLoop(generation: Long) {
@@ -226,7 +227,7 @@ class MqttClient(
                         if (generation == workerGeneration.get()) {
                             connected = false
                             attempting = false
-                            lastPingResponseAt = 0L
+                            lastPingResponseAt = null
                             true
                         } else false
                     }
@@ -262,7 +263,8 @@ class MqttClient(
                     worker = null
                     connected = false
                     attempting = false
-                    lastPingResponseAt = 0L
+                    lastPingResponseAt = null
+                    closeSocket()
                 }
             }
         }
@@ -302,7 +304,7 @@ class MqttClient(
             running = false
             connected = false
             attempting = false
-            lastPingResponseAt = 0L
+            lastPingResponseAt = null
             workerGeneration.incrementAndGet()
             while (reconnectRequests.tryReceive().isSuccess) { }
             closeSocket()
@@ -339,7 +341,7 @@ class MqttClient(
                     val failedCurrentConnection = isCurrent(capturedOutput)
                     if (failedCurrentConnection) {
                         connected = false
-                        lastPingResponseAt = 0L
+                        lastPingResponseAt = null
                         closeConnection(capturedOutput)
                         if (running) onState(false, failure.message ?: "MQTT publish failed")
                     }
