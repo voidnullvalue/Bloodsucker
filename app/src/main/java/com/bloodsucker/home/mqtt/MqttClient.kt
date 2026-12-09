@@ -182,7 +182,7 @@ class MqttClient(
 
                     val accepted = synchronized(workerLock) {
                         if (!running || generation != workerGeneration.get() ||
-                            uriText != requestedUri || clientId != requestedClientId) false
+                            uriText != requestedUri || clientId != requestedClientId || !isCurrent(out)) false
                         else {
                             connected = true
                             attempting = false
