@@ -50,13 +50,16 @@ class MqttClientReconnectTest {
     fun reconnectNowRetiresTheSocketAndWakesTheRetryWorkerImmediately() {
         val firstConnected = CountDownLatch(1)
         val secondConnected = CountDownLatch(1)
-        val broker = FakeBroker { index, socket, input, _ ->
-            if (index == 0) firstConnected.countDown()
-            if (index == 1) secondConnected.countDown()
+        val broker = FakeBroker { _, socket, input, _ ->
             readUntilClosed(socket, input)
         }
-        val client = MqttClient(CoroutineScope(SupervisorJob() + Dispatchers.IO), { _, _ -> },
-            { _, _, _ -> })
+        val connectionNumber = AtomicInteger()
+        val client = MqttClient(CoroutineScope(SupervisorJob() + Dispatchers.IO), { isConnected, _ ->
+            if (isConnected) {
+                if (connectionNumber.incrementAndGet() == 1) firstConnected.countDown()
+                else secondConnected.countDown()
+            }
+        }, { _, _, _ -> })
 
         try {
             client.connect("tcp://127.0.0.1:" + broker.port, "network-change-test")
