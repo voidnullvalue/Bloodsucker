@@ -95,6 +95,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        (application as BloodsuckerApp).repository.ensureConnected()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_Bloodsucker)
         super.onCreate(savedInstanceState)
@@ -232,7 +237,6 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
         bufferedPower.clear()
         repository.setBroker(uri)
     }
-    fun reconnect() = repository.connect()
 }
 
 @Composable private fun model(): MainViewModel {
@@ -269,7 +273,7 @@ private val LocalUnconfirmed = compositionLocalOf<() -> Unit> { {} }
     }
     DisposableEffect(Unit) { onDispose { activeToast?.cancel() } }
     val connected = state.connection == ConnectionState.CONNECTED
-    val displayConnected = connected || availability.brokerOnline
+    val displayConnected = connected
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { vm.messages.collect { showNotice(it) } }
     LaunchedEffect(state.lastError) {
@@ -317,11 +321,12 @@ private val LocalUnconfirmed = compositionLocalOf<() -> Unit> { {} }
                         actions = {
                             if (arranging) TextButton({ arranging = false }) { Text("Done") }
                             else if (!settings) {
-                                IconButton({ if (!connected) vm.reconnect() }) {
-                                    Icon(if (displayConnected) Icons.Default.Wifi else Icons.Default.WifiOff,
-                                        if (displayConnected) "Broker connected" else "Broker offline; reconnect",
-                                        tint = if (displayConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-                                }
+                                Icon(
+                                    if (connected) Icons.Default.Wifi else Icons.Default.Sync,
+                                    if (connected) "Broker connected" else "Reconnecting to broker",
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    tint = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                                )
                                 IconButton({ searching = true }) { Icon(Icons.Default.Search, "Search all devices") }
                                 IconButton({ arranging = true }) { Icon(Icons.Default.Reorder, "Arrange devices") }
                                 IconButton({ settings = true }) { Icon(Icons.Default.Settings, "Settings") }
@@ -985,8 +990,10 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
 }
 
 @Composable private fun DiagnosticRow(label: String, value: String) { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant); Text(value, fontWeight = FontWeight.SemiBold) } }
-private fun connectionText(s: AppState) = when (s.connection) { ConnectionState.CONNECTED -> "Connected to ${s.brokerUri.removePrefix("tcp://").removePrefix("ssl://")}"; ConnectionState.CONNECTING -> "Connecting…"; ConnectionState.DISCONNECTED -> "Offline" }
-private fun connectionColor(s: ConnectionState) = when (s) { ConnectionState.CONNECTED -> Color(0xFF238636); ConnectionState.CONNECTING -> Color(0xFFE09F00); ConnectionState.DISCONNECTED -> Color(0xFFC53D3D) }
+private fun connectionText(s: AppState) = when (s.connection) {
+    ConnectionState.CONNECTED -> "Connected to ${s.brokerUri.removePrefix("tcp://").removePrefix("ssl://").removePrefix("tls://")}"
+    ConnectionState.CONNECTING -> if (s.lastError == null) "Connecting…" else "Reconnecting…"
+}
 private fun freshness(d: SmartDevice): String { if (!d.online) return "Offline"; if (d.lastSeen <= 0L) return "Last seen unknown"; val mins = (System.currentTimeMillis() - d.lastSeen) / 60_000; return when { mins < 1 -> "Just now"; mins < 60 -> "$mins min ago"; else -> "Stale" } }
 private fun kindIcon(k: DeviceKind) = when (k) { DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME -> Icons.Outlined.Lightbulb; DeviceKind.PROJECTOR -> Icons.Outlined.Videocam; DeviceKind.GOVEE -> Icons.Outlined.Thermostat; DeviceKind.MATTER -> Icons.Outlined.Air; DeviceKind.SWITCH -> Icons.Outlined.ToggleOn; DeviceKind.WEATHER -> Icons.Outlined.WbSunny; DeviceKind.SENSOR -> Icons.Outlined.Sensors; DeviceKind.WAKE -> Icons.Outlined.Computer; DeviceKind.CONTROL -> Icons.Outlined.Tune }
 private fun kindColor(k: DeviceKind) = when (k) { DeviceKind.WLED -> Color(0xFFFF8A34); DeviceKind.KASA -> Color(0xFFFF8A34); DeviceKind.ESPHOME -> Color(0xFFF59E0B); DeviceKind.PROJECTOR -> Color(0xFF7C3AED); DeviceKind.GOVEE -> Color(0xFF0D9488); DeviceKind.MATTER -> Color(0xFF7C3AED); DeviceKind.SWITCH -> Color(0xFF2563EB); DeviceKind.WEATHER -> Color(0xFFE9A700); DeviceKind.SENSOR -> Color(0xFF0891B2); DeviceKind.WAKE -> Color(0xFF475569); DeviceKind.CONTROL -> Color(0xFFDB2777) }
