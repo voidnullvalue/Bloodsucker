@@ -30,6 +30,8 @@ internal interface HomeTransport {
     fun setListener(onConnection: (Boolean, String?) -> Unit, onMessage: (String, ByteArray, Boolean) -> Unit)
     fun connect(uriText: String, clientId: String)
     fun disconnect()
+    /** Wake the persistent reconnect loop after a network transition. */
+    fun reconnectNow() {}
     fun publish(topic: String, payload: String): Boolean
     /** Legacy transports complete synchronously; the MQTT transport overrides this with an IO write flush. */
     fun publishWithCompletion(topic: String, payload: String, onComplete: (Boolean) -> Unit): Boolean {
@@ -52,6 +54,7 @@ private class MqttHomeTransport(
     }
     override fun connect(uriText: String, clientId: String) = client.connect(uriText, clientId)
     override fun disconnect() = client.disconnect()
+    override fun reconnectNow() = client.reconnectNow()
     override fun publish(topic: String, payload: String) = client.publish(topic, payload)
     override fun publishWithCompletion(topic: String, payload: String, onComplete: (Boolean) -> Unit) =
         client.publishWithCompletion(topic, payload, onComplete)
@@ -143,15 +146,34 @@ class HomeRepository internal constructor(
         }
     }
     fun connect() {
-        mutable.update { it.copy(connection = ConnectionState.CONNECTING, lastError = null) }
-        transport.connect(state.value.brokerUri, clientId)
-        dedicatedProjectorTransport?.connect(state.value.brokerUri, "$clientId-h801")
+        mutable.update { current ->
+            if (current.connection == ConnectionState.CONNECTED) current
+            else current.copy(connection = ConnectionState.CONNECTING, lastError = null)
+        }
+        val broker = state.value.brokerUri
+        transport.connect(broker, clientId)
+        dedicatedProjectorTransport?.connect(broker, "$clientId-h801")
+    }
+    /** Ensure the workers exist when the activity returns to the foreground. */
+    fun ensureConnected() {
+        val broker = state.value.brokerUri
+        transport.connect(broker, clientId)
+        dedicatedProjectorTransport?.connect(broker, "$clientId-h801")
+    }
+    /** A default-network transition invalidates existing TCP sockets. */
+    fun onNetworkAvailable() {
+        transport.reconnectNow()
+        dedicatedProjectorTransport?.reconnectNow()
+    }
+    fun onNetworkLost() {
+        transport.reconnectNow()
+        dedicatedProjectorTransport?.reconnectNow()
     }
     fun disconnect() {
         transport.disconnect()
         dedicatedProjectorTransport?.disconnect()
     }
-    fun setBroker(value: String) { val clean = value.trim(); if (!clean.startsWith("tcp://") && !clean.startsWith("ssl://") && !clean.startsWith("tls://")) return; prefs.putString("broker", clean); mutable.update { it.copy(brokerUri = clean) }; connect() }
+    fun setBroker(value: String) { val clean = value.trim(); if (!clean.startsWith("tcp://") && !clean.startsWith("ssl://") && !clean.startsWith("tls://")) return; prefs.putString("broker", clean); mutable.update { it.copy(brokerUri = clean, connection = ConnectionState.CONNECTING, lastError = null) }; connect() }
     fun toggleFavorite(key: String) { val set = prefs.getStringSet("favorites", emptySet()).toMutableSet(); if (!set.add(key)) set.remove(key); prefs.putStringSet("favorites", set); mutable.update { s -> s.copy(devices = s.devices.map { if (it.key == key) it.copy(favorite = key in set) else it }.sortedDevices()) } }
     fun moveDevice(key: String, direction: Int) = synchronized(stateLock) {
         val updated = DeviceOrdering.move(state.value.devices, customDeviceOrder, key, direction)
@@ -587,7 +609,7 @@ class HomeRepository internal constructor(
             // With no dedicated projector transport the projector shares this
             // connection, so its session/epochs must follow the wildcard link.
             if (dedicatedProjectorTransport == null) projectConnectionChangedLocked(connected)
-            mutable.update { it.copy(connection = if (connected) ConnectionState.CONNECTED else if (error == null) ConnectionState.CONNECTING else ConnectionState.DISCONNECTED, lastError = error) }
+            mutable.update { it.copy(connection = if (connected) ConnectionState.CONNECTED else ConnectionState.CONNECTING, lastError = error) }
         }
     }
 

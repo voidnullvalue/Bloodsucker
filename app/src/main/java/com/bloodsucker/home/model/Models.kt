@@ -1,6 +1,6 @@
 package com.bloodsucker.home.model
 
-enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
+enum class ConnectionState { CONNECTING, CONNECTED }
 enum class DeviceKind { WLED, KASA, GOVEE, MATTER, SWITCH, WEATHER, SENSOR, WAKE, CONTROL, ESPHOME, PROJECTOR }
 
 enum class ProjectorMode(val wireValue: String) {
@@ -81,7 +81,7 @@ data class DashboardPreferences(
 )
 
 data class AppState(
-    val connection: ConnectionState = ConnectionState.DISCONNECTED,
+    val connection: ConnectionState = ConnectionState.CONNECTING,
     val brokerUri: String = "tcp://192.168.88.14:1883",
     val devices: List<SmartDevice> = emptyList(),
     val forecasts: List<Forecast> = emptyList(),

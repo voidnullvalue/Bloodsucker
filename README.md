@@ -14,11 +14,15 @@ explicit H801 projector.
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
-Current development version: **0.1.14** (version code 15).
+Current development version: **0.2.1** (version code 17).
 
-The broker URI can be changed from Settings. The app currently connects while
-its process is alive, rebuilds its state from retained messages, and stores its
-installation ID, aliases, rooms, and favorites in local preferences.
+The broker URI can be changed from Settings. MQTT connectivity is managed for
+the application process lifetime: default-network changes retire stale sockets
+and trigger immediate reconnects, foregrounding wakes a worker in retry backoff,
+and unanswered MQTT heartbeats force half-open sockets to be replaced. The UI
+shows a reconnecting state rather than a terminal disconnected state. Device
+state is rebuilt from retained messages, and the installation ID, aliases,
+rooms, and favorites are stored in local preferences.
 
 On every new connection or reconnect the app subscribes to the Geo Lamp's exact
 retained state (`geo-lamp/light/state`) and availability (`geo-lamp/status`)
@@ -29,6 +33,16 @@ messages. The wildcard remains subscribed for future/unknown discovery, and the
 existing state, availability, and command semantics are unchanged.
 
 ## Version notes
+
+### 0.2.1 (version code 17)
+
+- Keeps one idempotent MQTT worker per connection, reconnects immediately on
+  Android default-network transitions and activity foregrounding, bounds TCP/TLS
+  connection attempts, and replaces sockets that miss their MQTT PINGRESP deadline.
+- Removes the terminal broker-disconnected UI state. The broker indicator is
+  status-only; it reports reconnecting while the client recovers automatically.
+- Adds loopback-broker tests for idempotent connect, immediate network-triggered
+  reconnect, and recovery from a half-open socket.
 
 ### 0.1.13 (version code 14)
 
@@ -129,7 +143,7 @@ With QoS 0 this local flush is the available success boundary; it does not mean
 the broker acknowledged the message. A delayed completion is ignored if newer
 authoritative MQTT state arrived or the connection changed, and write/flush
 failures do not optimistically update the UI. Controls are disabled while the
-lamp is offline or the broker is disconnected.
+lamp is offline or the broker is reconnecting.
 
 Gateway snapshots that duplicate any exact Geo Lamp topic are excluded, so the
 gateway cannot shadow the native device or expose a generic write path for it.
@@ -186,7 +200,7 @@ Conventional `<node>/<sensor|text_sensor|binary_sensor>/<entity>/state` topics a
 
 Device lists use persistent identity ordering rather than last-seen timestamps. The Home screen lists favorites separately and all remaining devices in stable order. Settings → Device order lets you move devices up or down and reset to the default (favorites first, then stable identity). Explicitly moved devices keep their position across app restarts and temporarily missing devices keep their saved slots; newly discovered devices appear after saved entries.
 
-After a known-online state, the visible broker status has a 4-second grace period and device availability has a 5-second grace period; recovery is immediate on the next presentation sample. Actual connection and device state, native control guards, and MQTT reconnect/queue behavior are unchanged. Settings diagnostics show raw connection state. The dedicated projector link is also tracked independently.
+Device availability retains its presentation grace period; broker connectivity is shown from the live MQTT session. A failed broker session remains in a reconnecting state while the persistent worker retries. Settings diagnostics distinguish an active broker session from an in-progress connection attempt. The dedicated projector link is also tracked independently.
 
 ## Global search
 
