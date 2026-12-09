@@ -5,6 +5,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvailabilityPresentationTest {
+    @Test fun brokerStateStartsConnectingAndHasNoTerminalDisconnectedValue() {
+        assertEquals(ConnectionState.CONNECTING, AppState().connection)
+        assertEquals(setOf(ConnectionState.CONNECTING, ConnectionState.CONNECTED), ConnectionState.values().toSet())
+    }
     @Test fun firstOfflineObservationIsNotPretendedOnline() {
         assertFalse(OfflineGrace(5_000).sample(false, 0))
     }
