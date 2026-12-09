@@ -109,7 +109,7 @@ class MqttClientReconnectTest {
         }
     }
 
-    private class FakeBroker(
+    private inner class FakeBroker(
         private val onClient: (Int, Socket, DataInputStream, DataOutputStream) -> Unit
     ) : Closeable {
         private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
