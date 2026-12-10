@@ -460,6 +460,32 @@ class GeoLightRepositoryTest {
         assertFalse(h.geo.favorite)
     }
 
+    @Test fun liveWledBrightnessReconcilesPowerAfterAnAppToggle() {
+        val h = Harness()
+        val topic = "wled/abcdef"
+        fun card() = DashboardModel.groups(h.repo.state.value.devices, DashboardPreferences()).single()
+
+        h.emit("$topic/g", "128")
+        assertEquals(true, card().reportedPower())
+        assertTrue(h.repo.setPower(card().primary, false))
+        h.emit("$topic/g", "128", retained = true)
+        h.emit("$topic/c", "#112233")
+        assertEquals(false, card().reportedPower())
+
+        h.emit("$topic/g", "64")
+        assertEquals(true, card().reportedPower())
+        h.emit("$topic/g", "invalid")
+        h.emit("$topic/g", "256")
+        assertEquals(64, card().primary.level)
+        assertEquals(true, card().reportedPower())
+        h.emit("$topic/g", "0", retained = true)
+        assertEquals(true, card().reportedPower())
+        assertTrue(h.repo.setPower(card().primary, true))
+        h.emit("$topic/g", "0")
+        assertEquals(false, card().reportedPower())
+        assertEquals(2, h.transport.published.size)
+    }
+
     @Test fun wledKasaAndGatewaySwitchesStillUseExistingPaths() {
         val h = Harness()
         h.emit("kasa/3c64cf562bf6/state", """{"state":"ON","brightness":100,"hsv":[0,0,100]}""")

@@ -79,7 +79,7 @@ object TopicDiscovery {
             var online = true; var level: Int? = null; var color: String? = null; var name = "WLED $id"
             when (leaf) {
                 "status" -> online = payload.equals("online", true)
-                "g" -> level = payload.toIntOrNull()?.coerceIn(0, 255)
+                "g" -> level = payload.toIntOrNull()?.takeIf { it in 0..255 }
                 "c" -> color = payload.takeIf { it.matches(Regex("#[0-9a-fA-F]{6,8}")) }
                 "v" -> {
                     Regex("<ds>(.*?)</ds>", RegexOption.IGNORE_CASE).find(payload)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }?.let { name = it }
