@@ -759,7 +759,11 @@ class HomeRepository internal constructor(
         } else new.copy(
             name = inheritedName,
             readings = (old.readings.associateBy { it.label } + new.readings.associateBy { it.label }).values.toList(),
-            power = new.power ?: old.power, level = new.level ?: old.level, color = new.color ?: old.color,
+            // WLED reports power through brightness. Once a toggle sets power explicitly,
+            // both switch views prefer it to level, so reconcile it on a live report.
+            power = if (new.kind == DeviceKind.WLED && old.power != null && new.level != null && !retained)
+                new.level > 0 else new.power ?: old.power,
+            level = new.level ?: old.level, color = new.color ?: old.color,
             hue = new.hue ?: old.hue, saturation = new.saturation ?: old.saturation, colorTemperatureKelvin = new.colorTemperatureKelvin ?: old.colorTemperatureKelvin,
             effect = new.effect ?: old.effect,
             online = if ((new.kind == DeviceKind.WLED && new.detail.isNotBlank()) || (new.kind == DeviceKind.KASA && new.power == null && new.level == null && new.hue == null && new.saturation == null && new.colorTemperatureKelvin == null)) old.online else new.online,
