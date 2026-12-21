@@ -4,7 +4,23 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
+val releaseKeystorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+
 android {
+    signingConfigs {
+        if (!releaseKeystorePath.isNullOrBlank()) {
+            require(!releaseKeystorePassword.isNullOrBlank()) { "Missing RELEASE_KEYSTORE_PASSWORD" }
+            create("ciRelease") {
+                storeFile = file(releaseKeystorePath)
+                storeType = "PKCS12"
+                storePassword = releaseKeystorePassword
+                keyAlias = "release"
+                keyPassword = releaseKeystorePassword
+            }
+        }
+    }
+
     namespace = "com.bloodsucker.home"
     compileSdk = 35
 
@@ -15,6 +31,11 @@ android {
         versionCode = 17
         versionName = "0.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.findByName("ciRelease")
+        }
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {
