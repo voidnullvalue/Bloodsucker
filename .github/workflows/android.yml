@@ -38,6 +38,48 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+      - name: Install APK signing tools
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: sdkmanager "build-tools;35.0.0"
+
+      - name: Restore persistent release keystore
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+          EXPECTED_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_BASE64" || -z "$RELEASE_KEYSTORE_PASSWORD" || ! "$EXPECTED_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
+            echo "::error::Configure ANDROID_SIGNING_KEYSTORE, ANDROID_SIGNING_PASSWORD and ANDROID_SIGNING_CERT_SHA256 before publishing."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-release.p12"
+
+      - name: Build signed release APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/android-release.p12
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+        run: ./gradlew --no-daemon --no-configuration-cache assembleRelease
+
+      - name: Verify release APK signing certificate
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          EXPECTED_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk)"
+          actual="$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          if [[ -z "$actual" || "${actual,,}" != "${EXPECTED_SHA256,,}" ]]; then
+            echo "::error::Release APK signing certificate does not match the pinned fingerprint."
+            exit 1
+          fi
+          echo "Verified release signing certificate SHA-256: $actual"
+
       - name: Publish per-commit GitHub release
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
@@ -50,8 +92,8 @@ jobs:
 
           # Each main commit gets its own release, even without a version bump.
           TAG="v${VERSION}-g${GITHUB_SHA:0:12}"
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          ASSET="Bloodsucker-debug.apk"
+          APK="app/build/outputs/apk/release/app-release.apk"
+          ASSET="Bloodsucker-release.apk"
           cp "$APK" "$ASSET"
 
           # Re-running a workflow for the same commit updates that release.
@@ -64,3 +106,7 @@ jobs:
               --generate-notes \
               --latest
           fi
+
+      - name: Remove release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/android-release.p12"
