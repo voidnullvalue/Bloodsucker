@@ -28,10 +28,16 @@ import org.junit.Test
  * native retained snapshots before the wildcard replay flood.
  */
 class MqttClientSubscriptionWireTest {
+    private val discoverySubscriptions = listOf(
+        "esphome/discover/+", "wled/+/status", "kasa/+/availability",
+        "wled/+/v", "wled/+/g", "kasa/+/state",
+        "gateway/device/+/switch/state", "matter/+/+/6/0"
+    )
     private val expectedSubscriptionOrder =
         listOf(listOf(EsphomeLight.STATE_TOPIC), listOf(EsphomeLight.AVAILABILITY_TOPIC)) +
             ProjectorH801.prioritySubscriptions.map { listOf(it) } +
             EsphomeDiscovery.priorityTopics.map { listOf(it) } +
+            discoverySubscriptions.map { listOf(it) } +
             listOf(listOf("#"))
 
     @Test
@@ -66,6 +72,14 @@ class MqttClientSubscriptionWireTest {
             }
 
             EsphomeDiscovery.priorityTopics.forEach { _ -> subscriptions += readSubscribe(input) }
+            discoverySubscriptions.forEach { filter ->
+                subscriptions += readSubscribe(input)
+                when (filter) {
+                    "esphome/discover/+" -> writePublish(output, "esphome/discover/clock", """{"name":"clock","version":"2026.12"}""", retained = true)
+                    "wled/+/status" -> writePublish(output, "wled/abcdef/status", "online", retained = true)
+                    "kasa/+/availability" -> writePublish(output, "kasa/aabbccddeeff/availability", "online", retained = true)
+                }
+            }
             subscriptions += readSubscribe(input).also { wildcardSubscribe.countDown() }
             // The wildcard replay is deliberately flooded without a later native
             // message, mirroring a large retained replay that can miss/delay it.
@@ -106,6 +120,11 @@ class MqttClientSubscriptionWireTest {
             assertTrue("Projector retained state was not received", projectorIndex >= 0)
             assertTrue("Geo retained state must arrive before the wildcard flood", floodIndex > stateIndex)
             assertTrue("Projector retained state must arrive before the wildcard flood", floodIndex > projectorIndex)
+            for (topic in listOf("esphome/discover/clock", "wled/abcdef/status", "kasa/aabbccddeeff/availability")) {
+                val index = received.indexOfFirst { it.topic == topic }
+                assertTrue("$topic must arrive ahead of the wildcard flood", index in 0 until floodIndex)
+                assertTrue(received[index].retained)
+            }
             assertTrue(received[stateIndex].retained)
             assertEquals("""{"state":"ON","brightness":128,"effect":"Campfire"}""", received[stateIndex].payload)
             assertTrue(received.any { it.topic == EsphomeLight.AVAILABILITY_TOPIC && it.payload == "online" && it.retained })

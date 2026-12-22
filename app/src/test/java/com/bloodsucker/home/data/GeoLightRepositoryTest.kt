@@ -71,6 +71,31 @@ class GeoLightRepositoryTest {
         fun lastPublish(): Published = transport.published.last()
     }
 
+    @Test fun gatewaySeedsNewCardsBeforeEnrichmentWithoutReplacingExistingCards() {
+        val transport = FakeTransport()
+        val original = SmartDevice("control:clock/light/status/state", DeviceKind.CONTROL, "Clock",
+            controlType = "light", controlOptions = listOf("Rainbow"))
+        val fresh = SmartDevice("control:lamp/switch/power/state", DeviceKind.CONTROL, "Lamp", online = false,
+            controlType = "switch")
+        val nativeDuplicate = SmartDevice(EsphomeLight.KEY, DeviceKind.ESPHOME, "Duplicate")
+        var refresh = 0
+        lateinit var repo: HomeRepository
+        repo = HomeRepository(FakePreferences(), { transport }, { seed ->
+            refresh++
+            if (refresh == 1) listOf(original) else {
+                seed(listOf(original.copy(controlOptions = emptyList()), fresh, nativeDuplicate))
+                val early = repo.state.value.devices
+                assertEquals(listOf("Rainbow"), early.first { it.key == original.key }.controlOptions)
+                assertFalse(early.first { it.key == fresh.key }.online)
+                assertFalse(early.any { it.key == nativeDuplicate.key })
+                listOf(original, fresh, nativeDuplicate)
+            }
+        }, { WledMetadata() }, autoStart = false)
+        repo.loadGatewayControls()
+        repo.loadGatewayControls()
+        assertEquals(setOf(original.key, fresh.key), repo.state.value.devices.map { it.key }.toSet())
+    }
+
     @Test fun partialStateKeepsPriorValuesAndNeverFabricatesPower() {
         val h = Harness()
         h.emit(EsphomeLight.STATE_TOPIC, """{"state":"ON","brightness":128,"effect":"Campfire"}""")

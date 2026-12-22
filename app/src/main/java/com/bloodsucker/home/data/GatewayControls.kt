@@ -40,11 +40,15 @@ object GatewayControls {
     internal fun maintenanceTopic(topic: String) = buttonPattern.matches(topic) && !secret.containsMatchIn(topic)
     internal fun nativeMaintenance(d: SmartDevice) = d.kind == DeviceKind.CONTROL && d.controlType == "button" &&
         d.stateTopic.startsWith(EsphomeDiscovery.PREFIX) && maintenanceTopic(d.stateTopic)
-    fun fetch(): List<SmartDevice> = runCatching {
-        enrich(get("/api/topics"), ::catalog)
+    fun fetch(onInitial: (List<SmartDevice>) -> Unit = {}): List<SmartDevice> = runCatching {
+        enrich(get("/api/topics"), ::catalog, onInitial)
     }.getOrDefault(emptyList())
 
-    internal fun enrich(raw: String, metadata: (String) -> Catalog): List<SmartDevice> {
+    internal fun enrich(
+        raw: String,
+        metadata: (String) -> Catalog,
+        onInitial: (List<SmartDevice>) -> Unit = {}
+    ): List<SmartDevice> {
         val controls = parse(raw)
         val array = JSONArray(raw)
         val nodes = linkedSetOf<String>()
@@ -56,13 +60,20 @@ object GatewayControls {
             if (obj.optBoolean("writable")) standard.matchEntire(topic)?.groupValues?.get(1)?.let(nodes::add)
             if (topic.endsWith("/status")) EsphomeLight.parseAvailability(obj.optString("value"))?.let { availability[topic.substringBefore('/')] = it }
         }
+        // Availability comes from the same topic snapshot as the controls,
+        // so the early list never briefly makes a known-offline node writable.
+        val initial = controls.map { d ->
+            if (d.kind != DeviceKind.CONTROL) d else
+                d.copy(online = availability[d.stateTopic.substringBefore('/')] ?: d.online)
+        }
+        onInitial(initial)
         val catalogs = nodes.take(48).associateWith(metadata)
-        val counts = controls.filter { it.controlType == "light" }.groupingBy { it.stateTopic.substringBefore('/') }.eachCount()
-        val enriched = controls.map { d ->
+        val counts = initial.filter { it.controlType == "light" }.groupingBy { it.stateTopic.substringBefore('/') }.eachCount()
+        val enriched = initial.map { d ->
             if (d.kind != DeviceKind.CONTROL) d else {
                 val node = d.stateTopic.substringBefore('/')
                 val effects = if (d.controlType == "light" && counts[node] == 1) catalogs[node]?.effects.orEmpty() else emptyList()
-                d.copy(controlOptions = (d.controlOptions + effects).distinct(), online = availability[node] ?: d.online)
+                d.copy(controlOptions = (d.controlOptions + effects).distinct())
             }
         }
         val buttons = catalogs.flatMap { (node, meta) ->

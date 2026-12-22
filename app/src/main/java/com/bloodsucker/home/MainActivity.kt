@@ -32,14 +32,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.withStyle
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -104,29 +99,10 @@ class MainActivity : ComponentActivity() {
         setTheme(R.style.Theme_Bloodsucker)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val repository = (application as BloodsuckerApp).repository
+        // The system launch theme already provides the splash screen. Do not
+        // keep the dashboard hidden while the broker connects or replays topics.
         setContent {
-            BloodsuckerTheme {
-                // Show the branded image only during initial connection startup.
-                // Never hold the UI open just to display branding, or wait indefinitely.
-                var starting by rememberSaveable {
-                    mutableStateOf(savedInstanceState == null &&
-                        repository.state.value.connection == ConnectionState.CONNECTING)
-                }
-                LaunchedEffect(Unit) {
-                    if (starting) {
-                        withTimeoutOrNull(1200L) {
-                            repository.state.first { it.connection != ConnectionState.CONNECTING }
-                        }
-                        starting = false
-                    }
-                }
-                if (starting) {
-                    Box(Modifier.fillMaxSize().background(Color(0xFF110E17)), contentAlignment = Alignment.Center) {
-                        Image(painterResource(R.drawable.bloodsucker_splash), "Bloodsucker", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    }
-                } else App()
-            }
+            BloodsuckerTheme { App() }
         }
     }
 }
@@ -356,7 +332,15 @@ private val LocalUnconfirmed = compositionLocalOf<() -> Unit> { {} }
                         }
                         if (searching) Text("${candidates.size} of ${groups.size} devices", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
                         LazyColumn(Modifier.fillMaxSize().imePadding(), state = listState, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                            if (candidates.isEmpty()) item { Text(if (searching) "No matching devices" else "No devices in this view", Modifier.padding(16.dp)) }
+                            if (candidates.isEmpty()) item {
+                                val message = when {
+                                    searching -> "No matching devices"
+                                    groups.isEmpty() && !connected -> "Connecting to broker…"
+                                    groups.isEmpty() -> "Listening for devices…"
+                                    else -> "No devices in this view"
+                                }
+                                Text(message, Modifier.padding(16.dp))
+                            }
                             items(candidates, key = { it.key }) { group ->
                                 CompactDeviceRow(group, state.dashboard.quick[group.key], displayConnected, vm,
                                     open = { selected = group.key }, edit = { editing = group.key })
