@@ -1,6 +1,7 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/bloodsucker_icon_background"/>
-    <item android:width="280dp" android:height="498dp" android:gravity="center">
-        <bitmap android:src="@drawable/bloodsucker_splash" android:gravity="fill" android:filter="true"/>
-    </item>
+    <item android:width="288dp" android:height="288dp" android:gravity="center"
+        android:drawable="@drawable/bloodsucker_splash_mascot"/>
+    <item android:width="200dp" android:height="80dp" android:gravity="bottom|center_horizontal"
+        android:bottom="24dp" android:drawable="@drawable/bloodsucker_splash_wordmark"/>
 </layer-list>

@@ -1,0 +1,5 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/bloodsucker_icon_background"/>
+    <item android:width="288dp" android:height="288dp" android:gravity="center"
+        android:drawable="@drawable/bloodsucker_splash_mascot"/>
+</layer-list>

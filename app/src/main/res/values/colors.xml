@@ -1,1 +1,4 @@
-<resources><color name="bloodsucker_icon_background">#110E17</color></resources>
+<resources>
+    <color name="bloodsucker_icon_background">#110E17</color>
+    <color name="bloodsucker_window_background">#FFF8FA</color>
+</resources>
