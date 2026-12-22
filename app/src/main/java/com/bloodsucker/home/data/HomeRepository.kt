@@ -63,7 +63,7 @@ private class MqttHomeTransport(
 class HomeRepository internal constructor(
     private val prefs: HomePreferences,
     transportFactory: (CoroutineScope) -> HomeTransport,
-    private val gatewayFetch: () -> List<SmartDevice>,
+    private val gatewayFetch: ((List<SmartDevice>) -> Unit) -> List<SmartDevice>,
     private val wledFetch: (String) -> WledMetadata,
     autoStart: Boolean = true,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -83,7 +83,7 @@ class HomeRepository internal constructor(
     constructor(context: Context) : this(
         AndroidHomePreferences(context.applicationContext.getSharedPreferences("bloodsucker", Context.MODE_PRIVATE)),
         { scope -> MqttHomeTransport(scope) },
-        { GatewayControls.fetch() },
+        { onInitial -> GatewayControls.fetch(onInitial) },
         { id -> WledMetadataClient.fetch(id) },
         autoStart = true,
         projectorTransportFactory = { scope -> MqttHomeTransport(scope, ProjectorH801.prioritySubscriptions) }
@@ -347,11 +347,23 @@ class HomeRepository internal constructor(
         return true
     }
     internal fun loadGatewayControls() {
-        val controls = gatewayFetch().filterNot { it.isNativeGatewayDuplicate() }
+        // Seed previously unknown cards as soon as /api/topics arrives.
+        // Do not replace existing enriched cards with incomplete metadata.
+        val controls = gatewayFetch { initial -> applyGatewayControls(initial, onlyNew = true) }
+        applyGatewayControls(controls)
+    }
+
+    private fun applyGatewayControls(snapshot: List<SmartDevice>, onlyNew: Boolean = false) {
+        val controls = snapshot.filterNot { it.isNativeGatewayDuplicate() }
         if (controls.isEmpty()) return
         mutable.update { current ->
-            val keys = controls.mapTo(mutableSetOf()) { it.key }
-            val merged = controls.map { incoming ->
+            val incomingControls = if (onlyNew) {
+                val existing = current.devices.mapTo(mutableSetOf()) { it.key }
+                controls.filterNot { it.key in existing }
+            } else controls
+            if (incomingControls.isEmpty()) return@update current
+            val keys = incomingControls.mapTo(mutableSetOf()) { it.key }
+            val merged = incomingControls.map { incoming ->
                 val old = current.devices.firstOrNull { it.key == incoming.key }
                 val device = if (incoming.kind == DeviceKind.WLED) merge(old, incoming, retained = false) else incoming
                 device.copy(

@@ -57,10 +57,25 @@ class MqttClient(
         private const val KEEP_ALIVE_SECONDS = 30
         private const val NO_PACKET = -1
 
+        // Small identity/state streams first. The wildcard still discovers
+        // arbitrary devices, but noisy BLE/telemetry replay no longer has to
+        // finish before these commonly controlled devices can appear.
+        internal val DEVICE_DISCOVERY_SUBSCRIPTIONS = listOf(
+            "esphome/discover/+",
+            "wled/+/status",
+            "kasa/+/availability",
+            "wled/+/v",
+            "wled/+/g",
+            "kasa/+/state",
+            "gateway/device/+/switch/state",
+            "matter/+/+/6/0"
+        )
+
         internal val DEFAULT_SUBSCRIPTIONS: List<String> =
             listOf(EsphomeLight.STATE_TOPIC, EsphomeLight.AVAILABILITY_TOPIC) +
                 ProjectorH801.prioritySubscriptions +
                 EsphomeDiscovery.priorityTopics +
+                DEVICE_DISCOVERY_SUBSCRIPTIONS +
                 "#"
     }
 

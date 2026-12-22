@@ -27,10 +27,13 @@ rooms, and favorites are stored in local preferences.
 On every new connection or reconnect the app subscribes to the Geo Lamp's exact
 retained state (`geo-lamp/light/state`) and availability (`geo-lamp/status`)
 topics and then the H801 projector's exact state/availability topics before it
-subscribes to the wildcard `#`. This makes the authoritative snapshots arrive
-even when the large wildcard retained replay is flooded or omits later
-messages. The wildcard remains subscribed for future/unknown discovery, and the
-existing state, availability, and command semantics are unchanged.
+subscribes to the wildcard `#`. ESPHome discovery announcements, WLED and Kasa
+status/state, gateway switch state and Matter power are also requested before
+the wildcard so commonly controlled devices are not stuck behind unrelated
+retained telemetry. The wildcard remains subscribed for future/unknown
+discovery. The dashboard opens immediately, and gateway-advertised new device
+cards are seeded from the topic snapshot before optional per-node effects and
+maintenance catalogs finish loading.
 
 ## Version notes
 
