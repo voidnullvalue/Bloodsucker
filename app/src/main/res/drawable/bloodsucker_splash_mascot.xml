@@ -1,0 +1,44 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp" android:height="288dp"
+    android:viewportWidth="288" android:viewportHeight="288">
+    <!-- Android masks the outer third of this canvas. All artwork is inside
+         the centered 192dp safe circle; keep the launcher foreground separate. -->
+    <!-- Wings -->
+    <path android:fillColor="#A8BACB" android:strokeColor="#E2ECF5" android:strokeWidth="3"
+        android:pathData="M133,135 C132,111 147,80 164,76 C180,72 186,85 178,100 C169,116 151,131 133,135 Z" />
+    <path android:fillColor="#DCE6EF" android:strokeColor="#F4F7FA" android:strokeWidth="3"
+        android:pathData="M140,140 C154,117 185,94 204,96 C222,98 223,112 209,124 C190,141 162,148 140,140 Z" />
+    <!-- Fine wing veins -->
+    <path android:fillColor="#00000000" android:strokeColor="#8A9BAB" android:strokeWidth="2.5"
+        android:strokeLineCap="round" android:pathData="M143,130 Q164,100 170,85 M151,137 Q183,116 208,106" />
+    <!-- Legs, antennae -->
+    <path android:fillColor="#00000000" android:strokeColor="#89828F" android:strokeWidth="5.5"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M134,165 L129,184 L118,197 M151,168 L151,190 L142,201 M167,166 L175,184 L173,195 M183,159 L194,175 L194,185 M106,112 Q100,90 88,95 M121,109 Q125,88 138,87" />
+    <!-- Abdomen and soft segmented markings -->
+    <path android:fillColor="#625B6B" android:strokeColor="#393440" android:strokeWidth="3"
+        android:pathData="M131,139 C152,127 181,132 204,148 L211,154 C205,168 182,178 160,178 C142,177 128,165 131,139 Z" />
+    <path android:fillColor="#AAA3B0"
+        android:pathData="M156,134 Q164,133 170,135 Q176,151 169,177 Q161,178 154,175 Q161,154 156,134 Z M181,137 Q187,139 193,143 Q196,153 187,171 Q180,174 175,176 Q185,158 181,137 Z" />
+    <!-- Thorax and face -->
+    <path android:fillColor="#817A89" android:strokeColor="#403A48" android:strokeWidth="4"
+        android:pathData="M155,147 C155,165 140,177 122,177 C104,177 91,164 91,146 C91,128 104,115 122,115 C140,115 155,129 155,147 Z" />
+    <path android:fillColor="#B7B1BC"
+        android:pathData="M100,141 C104,126 118,121 132,126 C143,130 149,143 145,154 C141,164 130,170 119,168 C104,165 96,154 100,141 Z" />
+    <!-- Eyes and smile -->
+    <path android:fillColor="#27232D"
+        android:pathData="M106,143 A7,8 0,1 0,120 143 A7,8 0,1 0,106 143 Z M131,141 A7,8 0,1 0,145 141 A7,8 0,1 0,131 141 Z" />
+    <path android:fillColor="#F9F8FB"
+        android:pathData="M108,140 A2.5,2.5 0,1 0,113 140 A2.5,2.5 0,1 0,108 140 Z M133,138 A2.5,2.5 0,1 0,138 138 A2.5,2.5 0,1 0,133 138 Z" />
+    <path android:fillColor="#F68AA2"
+        android:pathData="M101,155 A5,3 0,1 0,111 155 A5,3 0,1 0,101 155 Z M136,153 A5,3 0,1 0,146 153 A5,3 0,1 0,136 153 Z" />
+    <path android:fillColor="#00000000" android:strokeColor="#403A48" android:strokeWidth="2.8"
+        android:strokeLineCap="round" android:pathData="M119,153 Q123,159 128,152" />
+    <!-- Proboscis + signature red drop -->
+    <path android:fillColor="#E3E7EF" android:strokeColor="#514C5D" android:strokeWidth="2"
+        android:strokeLineJoin="round" android:pathData="M104,156 Q106,160 111,161 L87,187 Z" />
+    <path android:fillColor="#FF3655"
+        android:pathData="M87,189 C84,195 78,202 78,207 C78,213 82,216 87,216 C93,216 97,212 97,207 C97,201 92,195 87,189 Z" />
+    <path android:fillColor="#FF9AA9"
+        android:pathData="M83,202 C85,199 87,199 88,201 C89,204 86,208 83,208 C81,207 81,205 83,202 Z" />
+</vector>
