@@ -45,7 +45,7 @@ object Spooboola {
         val effect = effects.optInt("effect", -1)
         val brightness = effects.optInt("brightness", -1)
         val speed = effects.optInt("speed", -1)
-        if (mode !in 0..4 || effect !in 0 until EFFECTS.size ||
+        if (mode !in 0..4 || effect !in EFFECTS.indices ||
             brightness !in 0..1000 || speed !in 0..1000) return null
         val duty = (0 until channelCount).map { duties.optInt(it, -1) }
         if (duty.any { it !in 0..1000 }) return null
@@ -64,7 +64,7 @@ object Spooboola {
         }
         val running = effects.optBoolean("running")
         return Message(SmartDevice(key, DeviceKind.SPOOBOOLA, name,
-            online = json.optBoolean("online"), lastSeen = now, stateTopic = "$prefix/state",
+            online = true, lastSeen = now, stateTopic = "$prefix/state",
             power = json.optLong("active_mask") != 0L || running,
             level = brightness, effect = EFFECTS[effect], readings = readings,
             detail = MODES[mode]), false)
