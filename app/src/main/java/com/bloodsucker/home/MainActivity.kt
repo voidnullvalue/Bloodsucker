@@ -80,6 +80,7 @@ import com.bloodsucker.home.data.EsphomeLight
 import com.bloodsucker.home.data.EsphomeDiscovery
 import com.bloodsucker.home.data.HomeRepository
 import com.bloodsucker.home.data.ProjectorH801
+import com.bloodsucker.home.data.Spooboola
 import com.bloodsucker.home.model.*
 import com.bloodsucker.home.ui.KasaColorWheelGeometry
 import kotlinx.coroutines.delay
@@ -190,6 +191,7 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
     fun geoEffect(d: SmartDevice, effect: String) = report(repository.setEsphomeEffect(d, effect))
     fun airColor(d: SmartDevice, r: Int, g: Int, b: Int) = report(repository.setAirColor(d, r, g, b))
     fun airLive(d: SmartDevice, on: Boolean) = report(repository.setAirLive(d, on))
+    fun spoo(d: SmartDevice, action: String, value: Int = 0) = report(repository.spooboolaCommand(d, action, value))
     fun projectorRgbPower(on: Boolean) = report(repository.setProjectorRgbPower(on))
     fun projectorRgbBrightness(brightness: Int) = report(repository.setProjectorRgbBrightness(brightness))
     fun projectorRgbColor(red: Int, green: Int, blue: Int) = report(repository.setProjectorRgbColor(red, green, blue))
@@ -421,6 +423,8 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
         choice.id == "live" -> vm.airLive(p, true)
         choice.id == "all-off" -> vm.projectorAllOff()
         choice.id == "streaming" -> vm.projectorMode(ProjectorMode.STREAMING)
+        choice.id == "spoo:off" -> vm.spoo(p, "all_off")
+        choice.id == "spoo:random" -> vm.spoo(p, "random")
         choice.id == "wake" -> vm.wake(p)
         choice.id.startsWith("preset:") -> choice.id.substringAfter(':').toIntOrNull()?.let { vm.wledApi(p, "PL", it) }
         choice.id.startsWith("effect:") -> vm.geoEffect(p, choice.id.substringAfter(':'))
@@ -468,6 +472,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
                         DeviceKind.KASA -> CompactKasa(p, vm, enabled)
                         DeviceKind.ESPHOME -> CompactEsphome(p, vm, enabled)
                         DeviceKind.PROJECTOR -> CompactProjector(p, state, vm)
+                        DeviceKind.SPOOBOOLA -> CompactSpooboola(p, vm, enabled)
                         DeviceKind.MATTER -> {
                             PowerRow("Power", p.power, enabled) { vm.setPower(p, it) }
                             p.level?.let { CompactSlider("Fan speed", it, 0..100, enabled, "%") { v -> vm.setLevel(p, v) } }
@@ -880,6 +885,32 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
         EsphomeLight.effects.map { it to EsphomeLight.displayLabel(it) }, enabled) { vm.geoEffect(d,it) }
 }
 
+@Composable private fun CompactSpooboola(d: SmartDevice, vm: MainViewModel, enabled: Boolean) {
+    val reportedMode = d.readings.firstOrNull { it.label == "Mode" }?.value ?: "Not reported"
+    ChoiceRow("Mode", reportedMode, Spooboola.MODES.mapIndexed { i, name -> i.toString() to name }, enabled) {
+        it.toIntOrNull()?.let { mode -> vm.spoo(d, "mode", mode) }
+    }
+    ChoiceRow("Effect", d.effect ?: "Not reported", Spooboola.EFFECTS.mapIndexed { i, name -> i.toString() to name }, enabled) {
+        it.toIntOrNull()?.let { effect -> vm.spoo(d, "effect", effect) }
+    }
+    CompactSlider("Effect brightness", d.level, 0..1000, enabled, "") { vm.spoo(d, "brightness", it) }
+    val speed = d.readings.firstOrNull { it.label == "Speed" }?.value?.toIntOrNull()
+    CompactSlider("Effect speed", speed, 0..1000, enabled, "") { vm.spoo(d, "speed", it) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button({ vm.spoo(d, "random") }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("Random effect") }
+        Button({ vm.spoo(d, "all_off") }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("All off") }
+    }
+    Collapsible("Presets") {
+        (0..7).forEach { index -> TextButton({ vm.spoo(d, "preset", index) }, enabled = enabled) { Text("Preset ${index + 1}") } }
+    }
+    Collapsible("Channels") {
+        d.readings.filter { it.label.startsWith("Channel ") }.forEach { reading ->
+            val index = reading.label.removePrefix("Channel ").toIntOrNull()
+            if (index != null) CompactSlider(reading.label, reading.value.toIntOrNull(), 0..1000, enabled, "") { vm.spoo(d, "channel/$index", it) }
+        }
+    }
+}
+
 @Composable private fun CompactProjector(d: SmartDevice, state: AppState, vm: MainViewModel) {
     val p = d.projector ?: ProjectorState()
     val enabled = state.connection == ConnectionState.CONNECTED && state.projectorLinkAvailable && d.online && d.explicitAvailability && !state.projectorAllOffPending
@@ -979,7 +1010,7 @@ private fun connectionText(s: AppState) = when (s.connection) {
     ConnectionState.CONNECTING -> if (s.lastError == null) "Connecting…" else "Reconnecting…"
 }
 private fun freshness(d: SmartDevice): String { if (!d.online) return "Offline"; if (d.lastSeen <= 0L) return "Last seen unknown"; val mins = (System.currentTimeMillis() - d.lastSeen) / 60_000; return when { mins < 1 -> "Just now"; mins < 60 -> "$mins min ago"; else -> "Stale" } }
-private fun kindIcon(k: DeviceKind) = when (k) { DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME -> Icons.Outlined.Lightbulb; DeviceKind.PROJECTOR -> Icons.Outlined.Videocam; DeviceKind.GOVEE -> Icons.Outlined.Thermostat; DeviceKind.MATTER -> Icons.Outlined.Air; DeviceKind.SWITCH -> Icons.Outlined.ToggleOn; DeviceKind.WEATHER -> Icons.Outlined.WbSunny; DeviceKind.SENSOR -> Icons.Outlined.Sensors; DeviceKind.WAKE -> Icons.Outlined.Computer; DeviceKind.CONTROL -> Icons.Outlined.Tune }
-private fun kindColor(k: DeviceKind) = when (k) { DeviceKind.WLED -> Color(0xFFFF8A34); DeviceKind.KASA -> Color(0xFFFF8A34); DeviceKind.ESPHOME -> Color(0xFFF59E0B); DeviceKind.PROJECTOR -> Color(0xFF7C3AED); DeviceKind.GOVEE -> Color(0xFF0D9488); DeviceKind.MATTER -> Color(0xFF7C3AED); DeviceKind.SWITCH -> Color(0xFF2563EB); DeviceKind.WEATHER -> Color(0xFFE9A700); DeviceKind.SENSOR -> Color(0xFF0891B2); DeviceKind.WAKE -> Color(0xFF475569); DeviceKind.CONTROL -> Color(0xFFDB2777) }
+private fun kindIcon(k: DeviceKind) = when (k) { DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.SPOOBOOLA -> Icons.Outlined.Lightbulb; DeviceKind.PROJECTOR -> Icons.Outlined.Videocam; DeviceKind.GOVEE -> Icons.Outlined.Thermostat; DeviceKind.MATTER -> Icons.Outlined.Air; DeviceKind.SWITCH -> Icons.Outlined.ToggleOn; DeviceKind.WEATHER -> Icons.Outlined.WbSunny; DeviceKind.SENSOR -> Icons.Outlined.Sensors; DeviceKind.WAKE -> Icons.Outlined.Computer; DeviceKind.CONTROL -> Icons.Outlined.Tune }
+private fun kindColor(k: DeviceKind) = when (k) { DeviceKind.WLED -> Color(0xFFFF8A34); DeviceKind.KASA -> Color(0xFFFF8A34); DeviceKind.ESPHOME -> Color(0xFFF59E0B); DeviceKind.PROJECTOR -> Color(0xFF7C3AED); DeviceKind.SPOOBOOLA -> Color(0xFF7C3AED); DeviceKind.GOVEE -> Color(0xFF0D9488); DeviceKind.MATTER -> Color(0xFF7C3AED); DeviceKind.SWITCH -> Color(0xFF2563EB); DeviceKind.WEATHER -> Color(0xFFE9A700); DeviceKind.SENSOR -> Color(0xFF0891B2); DeviceKind.WAKE -> Color(0xFF475569); DeviceKind.CONTROL -> Color(0xFFDB2777) }
 
 @Composable private fun BloodsuckerTheme(content: @Composable () -> Unit) { val dark = androidx.compose.foundation.isSystemInDarkTheme(); MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFFF8298), onPrimary = Color(0xFF570017), primaryContainer = Color(0xFF850C31), onPrimaryContainer = Color(0xFFFFD9DF), secondary = Color(0xFFB5C8E1), background = Color(0xFF141119), surface = Color(0xFF19151E)) else lightColorScheme(primary = Color(0xFFB41539), onPrimary = Color.White, primaryContainer = Color(0xFFFFD9DF), onPrimaryContainer = Color(0xFF42000E), secondary = Color(0xFF495E79), background = Color(0xFFFFF8FA), surface = Color(0xFFFFF8FA)), typography = Typography(), content = content) }
