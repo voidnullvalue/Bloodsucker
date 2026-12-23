@@ -2,6 +2,7 @@ package com.bloodsucker.home.data
 
 import com.bloodsucker.home.model.DeviceKind
 import com.bloodsucker.home.model.Reading
+import com.bloodsucker.home.model.RgbColor
 import com.bloodsucker.home.model.SmartDevice
 import org.json.JSONObject
 
@@ -78,6 +79,14 @@ object Spooboola {
             detail = MODES[mode]), false)
     }
 
+    fun duty(device: SmartDevice, channel: Int): Int? =
+        device.readings.firstOrNull { it.label == "Channel ${channel - 1}" }?.value?.toIntOrNull()
+
+    fun available(device: SmartDevice, channel: Int): Boolean =
+        channel in 1..32 && duty(device, channel) != null &&
+            ((device.readings.firstOrNull { it.label == "Available mask" }?.value?.toLongOrNull() ?: 0L)
+                and (1L shl (channel - 1))) != 0L
+
     fun prefix(device: SmartDevice): String? {
         if (device.kind != DeviceKind.SPOOBOOLA || !device.key.startsWith("spooboola:")) return null
         val prefix = device.key.removePrefix("spooboola:")
@@ -139,4 +148,49 @@ object Spooboola {
         "Disco Classic", "Fire", "Bassquake", "Deathpact", "Frequency Split",
         "Drop Detector", "Industrial", "Synthwave", "Ambient Reactive",
         "Audio Disco", "Audio Fire")
+}
+
+/** Presentation-only fixtures. Channel numbers are the one-based labels on the
+ * firmware web interface; MQTT uses zero-based indexes. Keep one physical device
+ * for connection tracking and command authorization. */
+internal enum class SpooboolaFixture(
+    val title: String,
+    val rgbChannels: List<Int> = emptyList(),
+    val whiteChannel: Int? = null,
+    val motorChannel: Int? = null,
+    val monochrome: List<Pair<String, Int>> = emptyList()
+) {
+    WASH("Wash", listOf(14, 13, 12)),
+    DERBY("Derby", listOf(5, 22, 21), motorChannel = 4),
+    BEE_EYE("BeeEye", listOf(20, 16, 15), motorChannel = 2),
+    WATER("Water", listOf(9, 11, 8), whiteChannel = 10, motorChannel = 1),
+    LASERS("Lasers", motorChannel = 3,
+        monochrome = listOf("Red brightness" to 17, "Green star brightness" to 18, "Green brightness" to 19));
+
+    fun key(device: SmartDevice) = device.key + "#fixture:" + name.lowercase(java.util.Locale.ROOT)
+
+    fun color(device: SmartDevice): RgbColor? {
+        if (rgbChannels.isEmpty()) return null
+        val values = rgbChannels.map { Spooboola.duty(device, it) ?: return null }
+        return RgbColor((values[0] * 255 + 500) / 1000,
+            (values[1] * 255 + 500) / 1000, (values[2] * 255 + 500) / 1000)
+    }
+
+    fun brightness(device: SmartDevice): Int? {
+        val channels = rgbChannels.ifEmpty { monochrome.map { it.second } }
+        val values = channels.map { Spooboola.duty(device, it) ?: return null }
+        return values.maxOrNull()?.let { (it + 5) / 10 }
+    }
+
+    fun rgbDuties(color: RgbColor): Map<Int, Int> =
+        rgbChannels.zip(listOf(color.red, color.green, color.blue).map { (it.coerceIn(0, 255) * 1000 + 127) / 255 }).toMap()
+
+    /** Scale hue/saturation to a requested brightness, keeping the RGB ratio.
+     * The UI supplies the last non-black color when the light is currently off. */
+    fun brightnessDuties(color: RgbColor, percent: Int): Map<Int, Int> {
+        val components = listOf(color.red, color.green, color.blue)
+        val peak = components.maxOrNull() ?: 0
+        val duty = percent.coerceIn(0, 100) * 10
+        return rgbChannels.zip(components.map { if (peak == 0) duty else (it * duty + peak / 2) / peak }).toMap()
+    }
 }

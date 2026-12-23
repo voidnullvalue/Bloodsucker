@@ -15,14 +15,15 @@ internal data class DashboardGroup(
     val room: String,
     val members: List<SmartDevice>,
     val pinned: Boolean,
-    val hidden: Boolean
+    val hidden: Boolean,
+    val fixture: SpooboolaFixture? = null
 ) {
     val primary: SmartDevice get() = members.firstOrNull { it.kind in setOf(DeviceKind.ESPHOME, DeviceKind.PROJECTOR, DeviceKind.SPOOBOOLA, DeviceKind.WLED, DeviceKind.KASA, DeviceKind.MATTER, DeviceKind.WAKE, DeviceKind.SWITCH) }
         ?: members.firstOrNull { it.controlType == "light" }
         ?: members.firstOrNull { it.kind == DeviceKind.SENSOR }
         ?: members.first()
     val controls = members.filter { it.kind == DeviceKind.CONTROL }
-    val readings = members.filter { it.kind != DeviceKind.CONTROL }.flatMap { it.readings }.distinctBy { it.label }
+    val readings = if (fixture != null) emptyList() else members.filter { it.kind != DeviceKind.CONTROL }.flatMap { it.readings }.distinctBy { it.label }
     val lights get() = members.any { it.kind in setOf(DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.PROJECTOR, DeviceKind.SPOOBOOLA) || it.controlType in setOf("light", "rtx2070") }
     val climate get() = members.any { it.kind in setOf(DeviceKind.GOVEE, DeviceKind.WEATHER) } ||
         readings.any { r -> DashboardModel.environmental(r.label) }
@@ -76,7 +77,19 @@ internal object DashboardModel {
     }
     fun groups(devices: List<SmartDevice>, prefs: DashboardPreferences): List<DashboardGroup> {
         val rank = prefs.order.withIndex().associate { it.value to it.index }
-        return devices.groupBy(::groupKey).map { (key, members) ->
+        return devices.groupBy(::groupKey).flatMap { (key, members) ->
+            val partyLight = members.firstOrNull { it.kind == DeviceKind.SPOOBOOLA }
+            if (partyLight != null) {
+                return@flatMap SpooboolaFixture.entries.map { fixture ->
+                    val fixtureKey = fixture.key(partyLight)
+                    val name = if (partyLight.key == "spooboola:spoo") fixture.title
+                        else "${fixture.title} (${partyLight.key.removePrefix("spooboola:")})"
+                    DashboardGroup(fixtureKey, prefs.names[fixtureKey] ?: name,
+                        prefs.rooms[fixtureKey] ?: prefs.rooms[key] ?: partyLight.room,
+                        listOf(partyLight), prefs.pinned[fixtureKey] ?: false,
+                        fixtureKey in prefs.hidden, fixture)
+                }
+            }
             val native = members.firstOrNull { it.key == key }
             val telemetry = members.firstOrNull { it.key.startsWith("esphome-telemetry:") }
             val fallback = when {
@@ -85,10 +98,10 @@ internal object DashboardModel {
                 key.startsWith("esphome:") -> EsphomeDiscovery.label(key.substringAfter(':'))
                 else -> members.first().name
             }
-            DashboardGroup(key, prefs.names[key] ?: native?.name ?: telemetry?.name ?: fallback,
+            listOf(DashboardGroup(key, prefs.names[key] ?: native?.name ?: telemetry?.name ?: fallback,
                 prefs.rooms[key] ?: native?.room ?: telemetry?.room ?: "",
-                members, prefs.pinned[key] ?: members.any { it.favorite }, key in prefs.hidden)
-        }.sortedBy { rank[it.key] ?: Int.MAX_VALUE }
+                members, prefs.pinned[key] ?: members.any { it.favorite }, key in prefs.hidden))
+        }.sortedBy { rank[it.key] ?: it.fixture?.let { _ -> rank[it.primary.key] } ?: Int.MAX_VALUE }
     }
 
     fun environmental(label: String): Boolean {
@@ -127,7 +140,7 @@ internal object DashboardModel {
             p.kind == DeviceKind.WLED -> p.wledControls?.presets.orEmpty().filter { it.value in 1..250 }.map { QuickChoice("preset:${it.value}", it.name) }
             EsphomeDiscovery.isAir(p) -> listOf(QuickChoice("live", "LedFx")) + EsphomeDiscovery.effects.map { QuickChoice("effect:$it", it) }
             EsphomeLight.isGeoDevice(p) -> EsphomeLight.effects.map { QuickChoice("effect:$it", it) }
-            p.kind == DeviceKind.SPOOBOOLA -> listOf(QuickChoice("spoo:off", "All off"), QuickChoice("spoo:random", "Random"))
+            p.kind == DeviceKind.SPOOBOOLA -> emptyList()
             p.kind == DeviceKind.PROJECTOR -> listOf(QuickChoice("all-off", "All off"), QuickChoice("streaming", "LedFx"))
             p.kind == DeviceKind.WAKE -> listOf(QuickChoice("wake", "Wake"))
             p.kind == DeviceKind.KASA -> (1..4).map { QuickChoice("kasa:$it", "Preset $it") }
@@ -140,6 +153,13 @@ internal object DashboardModel {
     fun search(group: DashboardGroup, query: String): Boolean {
         val words = normalize(query).split(' ').filter(String::isNotBlank)
         val groupText = normalize(group.name + " " + group.room + " " + group.key)
+        if (group.fixture != null) {
+            val fixtureText = normalize(groupText + " " + group.fixture.title + " party light spooboola brightness" +
+                (if (group.fixture.rgbChannels.isNotEmpty()) " color" else "") +
+                (if (group.fixture.whiteChannel != null) " white" else "") +
+                (if (group.fixture.motorChannel != null) " motor speed" else ""))
+            return words.all { it in fixtureText }
+        }
         return words.all { word -> word in groupText || DeviceSearch.filter(group.members, word).isNotEmpty() }
     }
 

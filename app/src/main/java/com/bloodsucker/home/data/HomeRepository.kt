@@ -280,6 +280,16 @@ class HomeRepository internal constructor(
         } }.getOrDefault(false)
     }
 
+    /** Validate the entire RGB/channel update against the current mask before
+     * publishing any of it. The firmware accepts individual channel commands. */
+    fun spooboolaChannels(device: SmartDevice, duties: Map<Int, Int>): Boolean = synchronized(stateLock) {
+        val current = state.value.devices.firstOrNull { it.key == device.key && it.kind == DeviceKind.SPOOBOOLA }
+            ?: return@synchronized false
+        if (duties.isEmpty() || duties.any { (ch, duty) -> duty !in 0..1000 || !Spooboola.available(current, ch) })
+            return@synchronized false
+        duties.all { (ch, duty) -> spooboolaCommand(current, "channel/${ch - 1}", duty) }
+    }
+
     fun setProjectorRgbPower(on: Boolean): Boolean =
         enqueueProjectorCommand(ProjectorH801.RGB_COMMAND_TOPIC, ProjectorH801.rgbPowerCommand(on))
     fun setProjectorRgbBrightness(brightness: Int): Boolean {

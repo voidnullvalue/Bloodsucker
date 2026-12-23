@@ -81,6 +81,7 @@ import com.bloodsucker.home.data.EsphomeDiscovery
 import com.bloodsucker.home.data.HomeRepository
 import com.bloodsucker.home.data.ProjectorH801
 import com.bloodsucker.home.data.Spooboola
+import com.bloodsucker.home.data.SpooboolaFixture
 import com.bloodsucker.home.model.*
 import com.bloodsucker.home.ui.KasaColorWheelGeometry
 import kotlinx.coroutines.delay
@@ -191,7 +192,12 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
     fun geoEffect(d: SmartDevice, effect: String) = report(repository.setEsphomeEffect(d, effect))
     fun airColor(d: SmartDevice, r: Int, g: Int, b: Int) = report(repository.setAirColor(d, r, g, b))
     fun airLive(d: SmartDevice, on: Boolean) = report(repository.setAirLive(d, on))
-    fun spoo(d: SmartDevice, action: String, value: Int = 0) = report(repository.spooboolaCommand(d, action, value))
+    private val spooColors = mutableMapOf<String, RgbColor>()
+    internal fun rememberSpooColor(key: String, color: RgbColor) {
+        if (maxOf(color.red, color.green, color.blue) > 0) spooColors[key] = color
+    }
+    internal fun spooColor(key: String): RgbColor = spooColors[key] ?: RgbColor(255, 255, 255)
+    fun spooChannels(d: SmartDevice, duties: Map<Int, Int>) = report(repository.spooboolaChannels(d, duties))
     fun projectorRgbPower(on: Boolean) = report(repository.setProjectorRgbPower(on))
     fun projectorRgbBrightness(brightness: Int) = report(repository.setProjectorRgbBrightness(brightness))
     fun projectorRgbColor(red: Int, green: Int, blue: Int) = report(repository.setProjectorRgbColor(red, green, blue))
@@ -376,18 +382,26 @@ private val LocalUnconfirmed = compositionLocalOf<() -> Unit> { {} }
         if (group.hidden) add("Hidden")
         if (group.room.isNotBlank()) add(group.room)
         group.readings.filter { DashboardModel.environmental(it.label) }.take(2).forEach { add(it.value) }
-        if (p.kind == DeviceKind.PROJECTOR) p.projector?.mode?.let { add(it.wireValue) }
+        val fixture = group.fixture
+        if (fixture != null) {
+            fixture.brightness(p)?.let { add("Brightness $it%") }
+            fixture.whiteChannel?.let { ch -> Spooboola.duty(p, ch)?.let { add("White ${(it + 5) / 10}%") } }
+            fixture.motorChannel?.let { ch -> Spooboola.duty(p, ch)?.let { add("Motor ${(it + 5) / 10}%") } }
+        } else if (p.kind == DeviceKind.PROJECTOR) p.projector?.mode?.let { add(it.wireValue) }
         else if (p.liveMode == true) add("LedFx")
         else p.effect?.takeIf { it != "None" }?.let { add(it) }
-        if (group.lights && p.level != null) add("${percent(p)}%")
-        if (isEmpty()) add(if (group.controls.isNotEmpty()) "${group.controls.size} controls" else p.kind.name.lowercase().replaceFirstChar(Char::uppercase))
+        if (group.fixture == null && group.lights && p.level != null) add("${percent(p)}%")
+        if (isEmpty()) add(if (group.fixture != null) "Party light" else if (group.controls.isNotEmpty()) "${group.controls.size} controls" else p.kind.name.lowercase().replaceFirstChar(Char::uppercase))
     }.joinToString(" · ")
     val quick = remember(group, quickId) {
         quickId?.let { id -> DashboardModel.quickChoices(group).firstOrNull { it.id == id } }
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).combinedDeviceClick(open, edit).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (group.lights) Icons.Outlined.Lightbulb else kindIcon(p.kind), null, Modifier.size(24.dp), tint = kindColor(p.kind))
+            val fixtureColor = group.fixture?.color(p)
+            val tint = fixtureColor?.takeIf { maxOf(it.red, it.green, it.blue) > 0 }
+                ?.let { Color(it.red, it.green, it.blue) } ?: kindColor(p.kind)
+            Icon(if (group.lights) Icons.Outlined.Lightbulb else kindIcon(p.kind), null, Modifier.size(24.dp), tint = tint)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -423,8 +437,6 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
         choice.id == "live" -> vm.airLive(p, true)
         choice.id == "all-off" -> vm.projectorAllOff()
         choice.id == "streaming" -> vm.projectorMode(ProjectorMode.STREAMING)
-        choice.id == "spoo:off" -> vm.spoo(p, "all_off")
-        choice.id == "spoo:random" -> vm.spoo(p, "random")
         choice.id == "wake" -> vm.wake(p)
         choice.id.startsWith("preset:") -> choice.id.substringAfter(':').toIntOrNull()?.let { vm.wledApi(p, "PL", it) }
         choice.id.startsWith("effect:") -> vm.geoEffect(p, choice.id.substringAfter(':'))
@@ -472,7 +484,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
                         DeviceKind.KASA -> CompactKasa(p, vm, enabled)
                         DeviceKind.ESPHOME -> CompactEsphome(p, vm, enabled)
                         DeviceKind.PROJECTOR -> CompactProjector(p, state, vm)
-                        DeviceKind.SPOOBOOLA -> CompactSpooboola(p, vm, enabled)
+                        DeviceKind.SPOOBOOLA -> group.fixture?.let { CompactSpooboola(p, it, vm, connected && p.online && p.explicitAvailability) }
                         DeviceKind.MATTER -> {
                             PowerRow("Power", p.power, enabled) { vm.setPower(p, it) }
                             p.level?.let { CompactSlider("Fan speed", it, 0..100, enabled, "%") { v -> vm.setLevel(p, v) } }
@@ -688,7 +700,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
 
 /** Device reports cannot snap the slider back while a gesture is in progress. */
 @Composable private fun CompactSlider(label: String, reported: Int?, range: IntRange, enabled: Boolean,
-                                     suffix: String = "", send: (Int) -> Boolean) {
+                                     suffix: String = "", stacked: Boolean = false, send: (Int) -> Boolean) {
     var local by remember { mutableFloatStateOf((reported ?: range.first).coerceIn(range).toFloat()) }
     var dragging by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<PendingValue<Int>?>(null) }
@@ -703,9 +715,9 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
     LaunchedEffect(reported, dragging, pending) {
         if (!dragging && pending == null && reported != null) local = reported.coerceIn(range).toFloat()
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.widthIn(min = 80.dp, max = 104.dp), style = MaterialTheme.typography.bodyMedium)
-        Slider(local, { dragging = true; local = it }, modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+    val valueText = if (reported == null && !dragging && pending == null) "—" else "${local.roundToInt()}$suffix"
+    val slider: @Composable (Modifier) -> Unit = { modifier ->
+        Slider(local, { dragging = true; local = it }, modifier = modifier,
             enabled = enabled, valueRange = range.first.toFloat()..range.last.toFloat(),
             onValueChangeFinished = {
                 val value = local.roundToInt().coerceIn(range)
@@ -713,8 +725,21 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
                 if (pending == null) local = (reported ?: range.first).coerceIn(range).toFloat()
                 dragging = false
             })
-        Text(if (reported == null && !dragging && pending == null) "—" else "${local.roundToInt()}$suffix",
-            Modifier.widthIn(min = 42.dp), style = MaterialTheme.typography.labelMedium)
+    }
+    if (stacked) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                Text(valueText, style = MaterialTheme.typography.labelLarge)
+            }
+            slider(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.widthIn(min = 80.dp, max = 104.dp), style = MaterialTheme.typography.bodyMedium)
+            slider(Modifier.weight(1f).padding(horizontal = 4.dp))
+            Text(valueText, Modifier.widthIn(min = 42.dp), style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
@@ -763,14 +788,14 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
     }
 }
 
-@Composable private fun ColorRow(color: RgbColor?, enabled: Boolean, brightness: Int? = null, label: String = "Color", send: (Int, Int, Int) -> Unit) {
+@Composable private fun ColorRow(color: RgbColor?, enabled: Boolean, brightness: Int? = null, label: String = "Color", showHex: Boolean = true, send: (Int, Int, Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val rgb = color ?: RgbColor(255,255,255)
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         TextButton({ open = true }, enabled = enabled) {
             Box(Modifier.size(28.dp).background(Color(rgb.red, rgb.green, rgb.blue), RoundedCornerShape(6.dp)))
-            Spacer(Modifier.width(8.dp)); Text(color?.toHex() ?: "Choose")
+            Spacer(Modifier.width(8.dp)); Text(if (showHex) color?.toHex() ?: "Choose" else "Choose color")
         }
     }
     if (open) {
@@ -885,110 +910,57 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
         EsphomeLight.effects.map { it to EsphomeLight.displayLabel(it) }, enabled) { vm.geoEffect(d,it) }
 }
 
-@Composable private fun CompactSpooboola(d: SmartDevice, vm: MainViewModel, enabled: Boolean) {
-    val reportedMode = d.readings.firstOrNull { it.label == "Mode" }?.value ?: "Not reported"
-    ChoiceRow("Mode", reportedMode, Spooboola.MODES.mapIndexed { i, name -> i.toString() to name }, enabled) {
-        it.toIntOrNull()?.let { mode -> vm.spoo(d, "mode", mode) }
+@Composable private fun CompactSpooboola(d: SmartDevice, fixture: SpooboolaFixture, vm: MainViewModel, enabled: Boolean) {
+    val fixtureKey = fixture.key(d)
+    val reportedColor = fixture.color(d)
+    val litColor = reportedColor?.takeIf { maxOf(it.red, it.green, it.blue) > 0 }
+    LaunchedEffect(fixtureKey, litColor) {
+        litColor?.let { vm.rememberSpooColor(fixtureKey, it) }
     }
-    ChoiceRow("Effect", d.effect ?: "Not reported", Spooboola.EFFECTS.mapIndexed { i, name -> i.toString() to name }, enabled) {
-        it.toIntOrNull()?.let { effect -> vm.spoo(d, "effect", effect) }
-    }
-    CompactSlider("Effect brightness", d.level, 0..1000, enabled, "") { vm.spoo(d, "brightness", it) }
-    val speed = d.readings.firstOrNull { it.label == "Speed" }?.value?.toIntOrNull()
-    CompactSlider("Effect speed", speed, 0..1000, enabled, "") { vm.spoo(d, "speed", it) }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button({ vm.spoo(d, "random") }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("Random effect") }
-        Button({ vm.spoo(d, "all_off") }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("All off") }
-    }
-    Collapsible("Fixture selection and cycling") {
-        var mask by rememberSaveable(d.key) { mutableStateOf(d.readings.firstOrNull { it.label == "Fixture mask" }?.value ?: "") }
-        var cycle by rememberSaveable(d.key) { mutableStateOf("") }
-        OutlinedTextField(mask, { mask = it }, label = { Text("Fixture bitmask (1–65535)") }, enabled = enabled)
-        Button({ mask.toIntOrNull()?.let { vm.spoo(d, "fixture_mask", it) } }, enabled = enabled && (mask.toIntOrNull() ?: -1) in 1..65535) { Text("Apply fixture mask") }
-        OutlinedTextField(cycle, { cycle = it }, label = { Text("Cycle seconds (0 = disabled)") }, enabled = enabled)
-        Button({ cycle.toIntOrNull()?.let { vm.spoo(d, "cycle_seconds", it) } }, enabled = enabled && (cycle.toIntOrNull() ?: -1) in 0..3600) { Text("Apply cycle interval") }
-    }
-    Collapsible("Groups") {
-        (0..7).forEach { index ->
-            CompactSlider("Group ${index + 1}", null, 0..1000, enabled, "") { vm.spoo(d, "group/$index", it) }
+    val colorEnabled = enabled && fixture.rgbChannels.all { Spooboola.available(d, it) }
+    if (fixture.rgbChannels.isNotEmpty()) {
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val rememberedColor = litColor ?: vm.spooColor(fixtureKey)
+                val peak = maxOf(rememberedColor.red, rememberedColor.green, rememberedColor.blue).coerceAtLeast(1)
+                val swatch = RgbColor(rememberedColor.red * 255 / peak, rememberedColor.green * 255 / peak, rememberedColor.blue * 255 / peak)
+                ColorRow(swatch, colorEnabled,
+                    brightness = fixture.brightness(d)?.takeIf { it > 0 } ?: 100, showHex = false) { r, g, b ->
+                    val color = RgbColor(r, g, b)
+                    if (vm.spooChannels(d, fixture.rgbDuties(color))) vm.rememberSpooColor(fixtureKey, color)
+                }
+                CompactSlider("Brightness", fixture.brightness(d), 0..100, colorEnabled, "%", stacked = true) {
+                    vm.rememberSpooColor(fixtureKey, rememberedColor)
+                    vm.spooChannels(d, fixture.brightnessDuties(rememberedColor, it))
+                }
+                fixture.whiteChannel?.let { ch ->
+                    SpooboolaChannel(d, vm, enabled, "White brightness", ch)
+                }
+            }
         }
     }
-    Collapsible("Basic effects") {
-        val types = listOf("Off", "Solid", "Breathe", "Strobe", "Chase", "Alternate")
-        var type by rememberSaveable(d.key) { mutableStateOf(0) }
-        var mask by rememberSaveable(d.key) { mutableStateOf(d.readings.firstOrNull { it.label == "Available mask" }?.value ?: "") }
-        var level by rememberSaveable(d.key) { mutableStateOf("1000") }
-        var period by rememberSaveable(d.key) { mutableStateOf("1000") }
-        ChoiceRow("Type", types[type], types.mapIndexed { i, name -> i.toString() to name }, enabled) { type = it.toInt() }
-        OutlinedTextField(mask, { mask = it }, label = { Text("Channel bitmask") }, enabled = enabled)
-        OutlinedTextField(level, { level = it }, label = { Text("Level (0–1000)") }, enabled = enabled)
-        OutlinedTextField(period, { period = it }, label = { Text("Period (100–60000 ms)") }, enabled = enabled)
-        val m = mask.toLongOrNull()
-        val valid = m != null && m in 0L..0xffffffffL && (type == 0 || m != 0L) && (level.toIntOrNull() ?: -1) in 0..1000 && (period.toIntOrNull() ?: -1) in 100..60000
-        Button({ vm.spoo(d, "basic:$type:$mask:$level:$period") }, enabled = enabled && valid) { Text("Apply basic effect") }
-    }
-    Collapsible("Microphone configuration") {
-        Text("Firmware does not report saved microphone settings. Applying replaces the complete configuration.")
-        var active by rememberSaveable(d.key) { mutableStateOf(false) }
-        var gpio by rememberSaveable(d.key) { mutableStateOf("-2") }
-        var sensitivity by rememberSaveable(d.key) { mutableStateOf("600") }
-        var attack by rememberSaveable(d.key) { mutableStateOf("700") }
-        var decay by rememberSaveable(d.key) { mutableStateOf("350") }
-        Row { Checkbox(active, { active = it }, enabled = enabled); Text("Enable microphone") }
-        OutlinedTextField(gpio, { gpio = it }, label = { Text("Input GPIO (-2 factory, -1 disabled)") }, enabled = enabled)
-        OutlinedTextField(sensitivity, { sensitivity = it }, label = { Text("Sensitivity (0–1000)") }, enabled = enabled)
-        OutlinedTextField(attack, { attack = it }, label = { Text("Attack (0–1000)") }, enabled = enabled)
-        OutlinedTextField(decay, { decay = it }, label = { Text("Decay (0–1000)") }, enabled = enabled)
-        val pin = gpio.toIntOrNull()
-        val valid = pin != null && pin in -2..21 && pin !in listOf(3, 4) && listOf(sensitivity, attack, decay).all { (it.toIntOrNull() ?: -1) in 0..1000 }
-        Button({ vm.spoo(d, "audio:${if (active) 1 else 0}:$gpio:$sensitivity:$attack:$decay") }, enabled = enabled && valid) { Text("Apply microphone settings") }
-    }
-    Collapsible("Presets") {
-        (0..7).forEach { index -> TextButton({ vm.spoo(d, "preset", index) }, enabled = enabled) { Text("Preset ${index + 1}") } }
-    }
-    Collapsible("Fixture colors") {
-        SpooboolaColor(d, vm, enabled, "Wash", 14, 13, 12)
-        SpooboolaColor(d, vm, enabled, "Derby", 5, 22, 21)
-        SpooboolaColor(d, vm, enabled, "BeeEye (amber / green / blue)", 20, 16, 15)
-        SpooboolaColor(d, vm, enabled, "Water", 9, 11, 8)
-        SpooboolaChannel(d, vm, enabled, "Water white", 10)
-    }
-    Collapsible("Motors") {
-        listOf(1 to "Water Motor", 2 to "BeeEye Motor", 3 to "Laser Motors", 4 to "Derby Motor").forEach { (ch, name) ->
-            SpooboolaChannel(d, vm, enabled, name, ch)
+    if (fixture.monochrome.isNotEmpty()) {
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                fixture.monochrome.forEach { (label, channel) ->
+                    key(channel) { SpooboolaChannel(d, vm, enabled, label, channel) }
+                }
+            }
         }
     }
-    Collapsible("Lasers") {
-        listOf(17 to "Red Laser", 18 to "Green Star Laser", 19 to "Green Laser").forEach { (ch, name) ->
-            SpooboolaChannel(d, vm, enabled, name, ch)
+    fixture.motorChannel?.let { ch ->
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                SpooboolaChannel(d, vm, enabled, "Motor speed", ch)
+            }
         }
     }
 }
 
-
-private fun spooDuty(d: SmartDevice, channel: Int): Int? = readingInt(d, "Channel ${channel - 1}")
-
-private fun spooAvailable(d: SmartDevice, channel: Int): Boolean =
-    ((d.readings.firstOrNull { it.label == "Available mask" }?.value?.toLongOrNull() ?: 0L) and (1L shl (channel - 1))) != 0L
-
-@Composable private fun SpooboolaChannel(d: SmartDevice, vm: MainViewModel, enabled: Boolean, name: String, channel: Int) {
-    CompactSlider(name, spooDuty(d, channel), 0..1000, enabled && spooAvailable(d, channel), "") {
-        vm.spoo(d, "channel/${channel - 1}", it)
-    }
-}
-
-@Composable private fun SpooboolaColor(d: SmartDevice, vm: MainViewModel, enabled: Boolean, name: String, red: Int, green: Int, blue: Int) {
-    val channels = listOf(red, green, blue)
-    val duties = channels.map { spooDuty(d, it) }
-    val color = if (duties.all { it != null }) RgbColor(
-        (duties[0]!! * 255 + 500) / 1000,
-        (duties[1]!! * 255 + 500) / 1000,
-        (duties[2]!! * 255 + 500) / 1000
-    ) else null
-    ColorRow(color, enabled && channels.all { spooAvailable(d, it) }, label = name) { r, g, b ->
-        channels.zip(listOf(r, g, b)).forEach { (ch, value) ->
-            vm.spoo(d, "channel/${ch - 1}", (value * 1000 + 127) / 255)
-        }
+@Composable private fun SpooboolaChannel(d: SmartDevice, vm: MainViewModel, enabled: Boolean, label: String, channel: Int) {
+    CompactSlider(label, Spooboola.duty(d, channel)?.let { (it + 5) / 10 }, 0..100,
+        enabled && Spooboola.available(d, channel), "%", stacked = true) {
+        vm.spooChannels(d, mapOf(channel to it * 10))
     }
 }
 

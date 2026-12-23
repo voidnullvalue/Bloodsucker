@@ -51,4 +51,51 @@ class DashboardModelTest {
         assertFalse(g.climate)
         assertTrue(DashboardModel.diagnostic("Wi-Fi RSSI"))
     }
+
+    private fun partyLight(prefix: String = "spoo"): SmartDevice =
+        SmartDevice("spooboola:$prefix", DeviceKind.SPOOBOOLA, "Spooboola",
+            stateTopic = "$prefix/state", explicitAvailability = true,
+            readings = listOf(Reading("Available mask", "4194303"), Reading("Mode", "Manual")) +
+                (0 until 22).map { Reading("Channel $it", if (it == 13) "800" else if (it == 12) "400" else "0") })
+
+    @Test fun partyLightIsPresentedAsIndependentFixturesNotRawDevice() {
+        val device = partyLight()
+        val groups = DashboardModel.groups(listOf(device), DashboardPreferences())
+        assertEquals(listOf("Wash", "Derby", "BeeEye", "Water", "Lasers"), groups.map { it.name })
+        assertEquals(5, groups.map { it.key }.distinct().size)
+        assertTrue(groups.all { it.primary.key == device.key && it.lights })
+        assertTrue(groups.all { it.readings.isEmpty() && DashboardModel.quickChoices(it).isEmpty() })
+        assertTrue(DashboardModel.search(groups.first(), "spooboola wash"))
+        assertFalse(DashboardModel.search(groups.first(), "motor"))
+        assertTrue(DashboardModel.search(groups[3], "water white"))
+        val water = groups[3]
+        val customized = DashboardModel.groups(listOf(device), DashboardPreferences(
+            order = listOf(water.key), names = mapOf(water.key to "Ceiling water"), hidden = setOf(water.key)))
+        assertEquals("Ceiling water", customized.first().name)
+        assertTrue(customized.first().hidden)
+        assertFalse(customized.drop(1).any { it.hidden })
+        val multiple = DashboardModel.groups(listOf(device, partyLight("spoo-other")), DashboardPreferences())
+        assertEquals(10, multiple.map { it.key }.distinct().size)
+    }
+
+    @Test fun partyFixtureBrightnessAndColorUseOnlyTheirOwnChannels() {
+        val device = partyLight()
+        assertEquals(80, SpooboolaFixture.WASH.brightness(device))
+        assertEquals(RgbColor(204, 102, 0), SpooboolaFixture.WASH.color(device))
+        assertEquals(mapOf(14 to 500, 13 to 250, 12 to 0),
+            SpooboolaFixture.WASH.brightnessDuties(RgbColor(204, 102, 0), 50))
+        assertEquals(mapOf(14 to 0, 13 to 0, 12 to 0),
+            SpooboolaFixture.WASH.brightnessDuties(RgbColor(204, 102, 0), 0))
+        assertEquals(mapOf(9 to 1000, 11 to 0, 8 to 0),
+            SpooboolaFixture.WATER.rgbDuties(RgbColor(255, 0, 0)))
+        assertEquals(10, SpooboolaFixture.WATER.whiteChannel)
+        assertEquals(1, SpooboolaFixture.WATER.motorChannel)
+        assertEquals(listOf(17, 18, 19), SpooboolaFixture.LASERS.monochrome.map { it.second })
+        val channels = SpooboolaFixture.entries.flatMap {
+            it.rgbChannels + listOfNotNull(it.whiteChannel, it.motorChannel) + it.monochrome.map { pair -> pair.second }
+        }
+        assertEquals((1..22).filterNot { it in listOf(6, 7) }, channels.sorted())
+        assertTrue(Spooboola.available(device, 14))
+        assertFalse(Spooboola.available(device.copy(readings = listOf(Reading("Available mask", "0"))), 14))
+    }
 }
