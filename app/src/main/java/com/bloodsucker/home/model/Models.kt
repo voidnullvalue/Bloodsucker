@@ -1,7 +1,7 @@
 package com.bloodsucker.home.model
 
 enum class ConnectionState { CONNECTING, CONNECTED }
-enum class DeviceKind { WLED, KASA, GOVEE, MATTER, SWITCH, WEATHER, SENSOR, WAKE, CONTROL, ESPHOME, PROJECTOR }
+enum class DeviceKind { WLED, KASA, GOVEE, MATTER, SWITCH, WEATHER, SENSOR, WAKE, CONTROL, ESPHOME, PROJECTOR, SPOOBOOLA }
 
 enum class ProjectorMode(val wireValue: String) {
     MANUAL("Manual"),
