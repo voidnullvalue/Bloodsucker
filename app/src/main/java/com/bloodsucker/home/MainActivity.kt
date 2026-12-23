@@ -763,11 +763,11 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
     }
 }
 
-@Composable private fun ColorRow(color: RgbColor?, enabled: Boolean, brightness: Int? = null, send: (Int, Int, Int) -> Unit) {
+@Composable private fun ColorRow(color: RgbColor?, enabled: Boolean, brightness: Int? = null, label: String = "Color", send: (Int, Int, Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val rgb = color ?: RgbColor(255,255,255)
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Color", Modifier.weight(1f))
+        Text(label, Modifier.weight(1f))
         TextButton({ open = true }, enabled = enabled) {
             Box(Modifier.size(28.dp).background(Color(rgb.red, rgb.green, rgb.blue), RoundedCornerShape(6.dp)))
             Spacer(Modifier.width(8.dp)); Text(color?.toHex() ?: "Choose")
@@ -778,7 +778,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
         var hue by remember { mutableFloatStateOf(initial[0]) }
         var sat by remember { mutableFloatStateOf(initial[1] * 100) }
         var value by remember { mutableFloatStateOf(brightness?.toFloat() ?: initial[2] * 100) }
-        AlertDialog(onDismissRequest = { open = false }, title = { Text("Color") }, text = {
+        AlertDialog(onDismissRequest = { open = false }, title = { Text(label) }, text = {
             KasaColorWheel(hue, sat, value) { h, s, v -> hue = h; sat = s; value = v }
         }, confirmButton = {
             TextButton({
@@ -946,10 +946,48 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
     Collapsible("Presets") {
         (0..7).forEach { index -> TextButton({ vm.spoo(d, "preset", index) }, enabled = enabled) { Text("Preset ${index + 1}") } }
     }
-    Collapsible("Channels") {
-        d.readings.filter { it.label.startsWith("Channel ") }.forEach { reading ->
-            val index = reading.label.removePrefix("Channel ").toIntOrNull()
-            if (index != null) CompactSlider(reading.label, reading.value.toIntOrNull(), 0..1000, enabled, "") { vm.spoo(d, "channel/$index", it) }
+    Collapsible("Fixture colors") {
+        SpooboolaColor(d, vm, enabled, "Wash", 14, 13, 12)
+        SpooboolaColor(d, vm, enabled, "Derby", 5, 22, 21)
+        SpooboolaColor(d, vm, enabled, "BeeEye (amber / green / blue)", 20, 16, 15)
+        SpooboolaColor(d, vm, enabled, "Water", 9, 11, 8)
+        SpooboolaChannel(d, vm, enabled, "Water white", 10)
+    }
+    Collapsible("Motors") {
+        listOf(1 to "Water Motor", 2 to "BeeEye Motor", 3 to "Laser Motors", 4 to "Derby Motor").forEach { (ch, name) ->
+            SpooboolaChannel(d, vm, enabled, name, ch)
+        }
+    }
+    Collapsible("Lasers") {
+        listOf(17 to "Red Laser", 18 to "Green Star Laser", 19 to "Green Laser").forEach { (ch, name) ->
+            SpooboolaChannel(d, vm, enabled, name, ch)
+        }
+    }
+}
+
+
+private fun spooDuty(d: SmartDevice, channel: Int): Int? = readingInt(d, "Channel ${channel - 1}")
+
+private fun spooAvailable(d: SmartDevice, channel: Int): Boolean =
+    ((d.readings.firstOrNull { it.label == "Available mask" }?.value?.toLongOrNull() ?: 0L) and (1L shl (channel - 1))) != 0L
+
+@Composable private fun SpooboolaChannel(d: SmartDevice, vm: MainViewModel, enabled: Boolean, name: String, channel: Int) {
+    CompactSlider(name, spooDuty(d, channel), 0..1000, enabled && spooAvailable(d, channel), "") {
+        vm.spoo(d, "channel/${channel - 1}", it)
+    }
+}
+
+@Composable private fun SpooboolaColor(d: SmartDevice, vm: MainViewModel, enabled: Boolean, name: String, red: Int, green: Int, blue: Int) {
+    val channels = listOf(red, green, blue)
+    val duties = channels.map { spooDuty(d, it) }
+    val color = if (duties.all { it != null }) RgbColor(
+        (duties[0]!! * 255 + 500) / 1000,
+        (duties[1]!! * 255 + 500) / 1000,
+        (duties[2]!! * 255 + 500) / 1000
+    ) else null
+    ColorRow(color, enabled && channels.all { spooAvailable(d, it) }, label = name) { r, g, b ->
+        channels.zip(listOf(r, g, b)).forEach { (ch, value) ->
+            vm.spoo(d, "channel/${ch - 1}", (value * 1000 + 127) / 255)
         }
     }
 }
