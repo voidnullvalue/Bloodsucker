@@ -17,13 +17,13 @@ internal data class DashboardGroup(
     val pinned: Boolean,
     val hidden: Boolean
 ) {
-    val primary: SmartDevice get() = members.firstOrNull { it.kind in setOf(DeviceKind.ESPHOME, DeviceKind.PROJECTOR, DeviceKind.WLED, DeviceKind.KASA, DeviceKind.MATTER, DeviceKind.WAKE, DeviceKind.SWITCH) }
+    val primary: SmartDevice get() = members.firstOrNull { it.kind in setOf(DeviceKind.ESPHOME, DeviceKind.PROJECTOR, DeviceKind.SPOOBOOLA, DeviceKind.WLED, DeviceKind.KASA, DeviceKind.MATTER, DeviceKind.WAKE, DeviceKind.SWITCH) }
         ?: members.firstOrNull { it.controlType == "light" }
         ?: members.firstOrNull { it.kind == DeviceKind.SENSOR }
         ?: members.first()
     val controls = members.filter { it.kind == DeviceKind.CONTROL }
     val readings = members.filter { it.kind != DeviceKind.CONTROL }.flatMap { it.readings }.distinctBy { it.label }
-    val lights get() = members.any { it.kind in setOf(DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.PROJECTOR) || it.controlType in setOf("light", "rtx2070") }
+    val lights get() = members.any { it.kind in setOf(DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.PROJECTOR, DeviceKind.SPOOBOOLA) || it.controlType in setOf("light", "rtx2070") }
     val climate get() = members.any { it.kind in setOf(DeviceKind.GOVEE, DeviceKind.WEATHER) } ||
         readings.any { r -> DashboardModel.environmental(r.label) }
     val powerDevice: SmartDevice? get() {
@@ -127,6 +127,7 @@ internal object DashboardModel {
             p.kind == DeviceKind.WLED -> p.wledControls?.presets.orEmpty().filter { it.value in 1..250 }.map { QuickChoice("preset:${it.value}", it.name) }
             EsphomeDiscovery.isAir(p) -> listOf(QuickChoice("live", "LedFx")) + EsphomeDiscovery.effects.map { QuickChoice("effect:$it", it) }
             EsphomeLight.isGeoDevice(p) -> EsphomeLight.effects.map { QuickChoice("effect:$it", it) }
+            p.kind == DeviceKind.SPOOBOOLA -> listOf(QuickChoice("spoo:off", "All off"), QuickChoice("spoo:random", "Random"))
             p.kind == DeviceKind.PROJECTOR -> listOf(QuickChoice("all-off", "All off"), QuickChoice("streaming", "LedFx"))
             p.kind == DeviceKind.WAKE -> listOf(QuickChoice("wake", "Wake"))
             p.kind == DeviceKind.KASA -> (1..4).map { QuickChoice("kasa:$it", "Preset $it") }

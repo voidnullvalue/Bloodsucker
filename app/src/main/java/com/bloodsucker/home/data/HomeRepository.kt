@@ -107,6 +107,8 @@ class HomeRepository internal constructor(
     private val geoRevision = AtomicLong(0)
     private val connectionEpoch = AtomicLong(0)
     private var airAvailabilityEpoch = -1L
+    private val spooboolaAvailabilityEpochs = mutableMapOf<String, Long>()
+    private val spooboolaOfflineEpochs = mutableMapOf<String, Long>()
     private var airOfflineEpoch = -1L
     @Volatile private var geoOfflineEpoch = -1L
     @Volatile private var projectorOfflineEpoch = -1L
@@ -262,6 +264,19 @@ class HomeRepository internal constructor(
         // Never optimistically claim a state change; wait for firmware reports.
         runCatching { transport.publishWithCompletion(topic, payload) { ok ->
             if (!ok) mutable.update { it.copy(lastError = "Air Purifier command could not be written.") }
+        } }.getOrDefault(false)
+    }
+
+    /** Publish only when the broker and a current, explicit Spooboola availability report agree. */
+    fun spooboolaCommand(device: SmartDevice, action: String, value: Int = 0): Boolean = synchronized(stateLock) {
+        val current = state.value.devices.firstOrNull { it.key == device.key && it.kind == DeviceKind.SPOOBOOLA }
+        if (state.value.connection != ConnectionState.CONNECTED || current?.online != true ||
+            !current.explicitAvailability || spooboolaAvailabilityEpochs[current.key] != connectionEpoch.get() ||
+            spooboolaOfflineEpochs[current.key] == connectionEpoch.get()) return@synchronized false
+        val (topic, payload) = Spooboola.command(current, action, value) ?: return@synchronized false
+        // No optimistic state mutation. The fixture's retained state is authoritative.
+        runCatching { transport.publishWithCompletion(topic, payload) { ok ->
+            if (!ok) mutable.update { it.copy(lastError = "Spooboola command could not be written to the broker.") }
         } }.getOrDefault(false)
     }
 
@@ -615,8 +630,10 @@ class HomeRepository internal constructor(
         synchronized(stateLock) {
             if (connected) connectionEpoch.incrementAndGet()
             airAvailabilityEpoch = -1L
+            spooboolaAvailabilityEpochs.clear()
+            spooboolaOfflineEpochs.clear()
             mutable.update { current -> current.copy(devices = current.devices.map {
-                if (EsphomeDiscovery.isAir(it)) it.copy(online = false, explicitAvailability = false) else it
+                if (EsphomeDiscovery.isAir(it) || it.kind == DeviceKind.SPOOBOOLA) it.copy(online = false, explicitAvailability = false) else it
             }) }
             // With no dedicated projector transport the projector shares this
             // connection, so its session/epochs must follow the wildcard link.
@@ -658,6 +675,12 @@ class HomeRepository internal constructor(
         val now = clock()
         val result = TopicDiscovery.parse(topic, bytes, now)
         synchronized(stateLock) {
+            result.device?.takeIf { it.kind == DeviceKind.SPOOBOOLA && it.explicitAvailability }?.let { incoming ->
+                val epoch = connectionEpoch.get()
+                spooboolaAvailabilityEpochs[incoming.key] = epoch
+                if (!incoming.online) spooboolaOfflineEpochs[incoming.key] = epoch
+                else if (!retained || spooboolaOfflineEpochs[incoming.key] != epoch) spooboolaOfflineEpochs.remove(incoming.key)
+            }
             result.device?.takeIf { EsphomeDiscovery.isAir(it) && it.explicitAvailability }?.let { incoming ->
                 airAvailabilityEpoch = connectionEpoch.get()
                 if (!incoming.online) airOfflineEpoch = connectionEpoch.get()
@@ -734,7 +757,7 @@ class HomeRepository internal constructor(
     private fun merge(old: SmartDevice?, new: SmartDevice, retained: Boolean): SmartDevice = if (old == null) {
         // Retained snapshots are not live observations. Zero means the live
         // timestamp is unknown instead of falsely reporting "Just now".
-        if ((new.kind == DeviceKind.ESPHOME || new.kind == DeviceKind.PROJECTOR) && retained) new.copy(lastSeen = 0L) else new
+        if ((new.kind == DeviceKind.ESPHOME || new.kind == DeviceKind.PROJECTOR || new.kind == DeviceKind.SPOOBOOLA) && retained) new.copy(lastSeen = 0L) else new
     } else {
         val inheritedName = if ((new.name.startsWith("WLED ") || new.name.startsWith("Kasa KL125 ")) && !old.name.startsWith("WLED ") && !old.name.startsWith("Kasa KL125 ")) old.name else new.name
         if (EsphomeDiscovery.isAir(new)) {
@@ -755,6 +778,17 @@ class HomeRepository internal constructor(
                 readings = (old.readings.associateBy { it.label } + new.readings.associateBy { it.label }).values.toList(),
                 power = new.power ?: old.power, level = new.level ?: old.level, effect = new.effect ?: old.effect,
                 online = if (new.explicitAvailability && !ignoreRetainedOnline) new.online else old.online,
+                explicitAvailability = old.explicitAvailability || new.explicitAvailability,
+                lastSeen = if (retained) old.lastSeen else new.lastSeen
+            )
+        } else if (new.kind == DeviceKind.SPOOBOOLA) {
+            val offlineSeen = spooboolaOfflineEpochs[new.key] == connectionEpoch.get()
+            new.copy(
+                readings = if (new.readings.isEmpty()) old.readings else new.readings,
+                power = new.power ?: old.power, level = new.level ?: old.level,
+                effect = new.effect ?: old.effect,
+                detail = new.detail.ifBlank { old.detail },
+                online = if (new.explicitAvailability && (!retained || !new.online || !offlineSeen)) new.online else old.online,
                 explicitAvailability = old.explicitAvailability || new.explicitAvailability,
                 lastSeen = if (retained) old.lastSeen else new.lastSeen
             )
