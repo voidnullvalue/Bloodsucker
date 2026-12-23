@@ -107,7 +107,8 @@ class HomeRepository internal constructor(
     private val geoRevision = AtomicLong(0)
     private val connectionEpoch = AtomicLong(0)
     private var airAvailabilityEpoch = -1L
-    private var spooboolaAvailabilityEpoch = -1L
+    private val spooboolaAvailabilityEpochs = mutableMapOf<String, Long>()
+    private val spooboolaOfflineEpochs = mutableMapOf<String, Long>()
     private var airOfflineEpoch = -1L
     @Volatile private var geoOfflineEpoch = -1L
     @Volatile private var projectorOfflineEpoch = -1L
@@ -270,7 +271,8 @@ class HomeRepository internal constructor(
     fun spooboolaCommand(device: SmartDevice, action: String, value: Int = 0): Boolean = synchronized(stateLock) {
         val current = state.value.devices.firstOrNull { it.key == device.key && it.kind == DeviceKind.SPOOBOOLA }
         if (state.value.connection != ConnectionState.CONNECTED || current?.online != true ||
-            !current.explicitAvailability || spooboolaAvailabilityEpoch != connectionEpoch.get()) return@synchronized false
+            !current.explicitAvailability || spooboolaAvailabilityEpochs[current.key] != connectionEpoch.get() ||
+            spooboolaOfflineEpochs[current.key] == connectionEpoch.get()) return@synchronized false
         val (topic, payload) = Spooboola.command(current, action, value) ?: return@synchronized false
         // No optimistic state mutation. The fixture's retained state is authoritative.
         runCatching { transport.publishWithCompletion(topic, payload) { ok ->
@@ -628,7 +630,8 @@ class HomeRepository internal constructor(
         synchronized(stateLock) {
             if (connected) connectionEpoch.incrementAndGet()
             airAvailabilityEpoch = -1L
-            spooboolaAvailabilityEpoch = -1L
+            spooboolaAvailabilityEpochs.clear()
+            spooboolaOfflineEpochs.clear()
             mutable.update { current -> current.copy(devices = current.devices.map {
                 if (EsphomeDiscovery.isAir(it) || it.kind == DeviceKind.SPOOBOOLA) it.copy(online = false, explicitAvailability = false) else it
             }) }
@@ -672,8 +675,11 @@ class HomeRepository internal constructor(
         val now = clock()
         val result = TopicDiscovery.parse(topic, bytes, now)
         synchronized(stateLock) {
-            result.device?.takeIf { it.kind == DeviceKind.SPOOBOOLA && it.explicitAvailability }?.let {
-                spooboolaAvailabilityEpoch = connectionEpoch.get()
+            result.device?.takeIf { it.kind == DeviceKind.SPOOBOOLA && it.explicitAvailability }?.let { incoming ->
+                val epoch = connectionEpoch.get()
+                spooboolaAvailabilityEpochs[incoming.key] = epoch
+                if (!incoming.online) spooboolaOfflineEpochs[incoming.key] = epoch
+                else if (!retained || spooboolaOfflineEpochs[incoming.key] != epoch) spooboolaOfflineEpochs.remove(incoming.key)
             }
             result.device?.takeIf { EsphomeDiscovery.isAir(it) && it.explicitAvailability }?.let { incoming ->
                 airAvailabilityEpoch = connectionEpoch.get()
@@ -776,12 +782,13 @@ class HomeRepository internal constructor(
                 lastSeen = if (retained) old.lastSeen else new.lastSeen
             )
         } else if (new.kind == DeviceKind.SPOOBOOLA) {
+            val offlineSeen = spooboolaOfflineEpochs[new.key] == connectionEpoch.get()
             new.copy(
                 readings = if (new.readings.isEmpty()) old.readings else new.readings,
                 power = new.power ?: old.power, level = new.level ?: old.level,
                 effect = new.effect ?: old.effect,
                 detail = new.detail.ifBlank { old.detail },
-                online = if (new.explicitAvailability) new.online else old.online,
+                online = if (new.explicitAvailability && (!retained || !new.online || !offlineSeen)) new.online else old.online,
                 explicitAvailability = old.explicitAvailability || new.explicitAvailability,
                 lastSeen = if (retained) old.lastSeen else new.lastSeen
             )
