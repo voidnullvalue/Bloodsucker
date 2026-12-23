@@ -53,6 +53,14 @@ object Spooboola {
             add(Reading("Mode", MODES[mode]))
             add(Reading("Effect", EFFECTS[effect]))
             add(Reading("Speed", speed.toString()))
+            add(Reading("Fixture mask", effects.optInt("fixture_mask").toString()))
+            add(Reading("Available mask", json.optLong("available_mask").toString()))
+            json.optJSONObject("effect")?.let { basic ->
+                add(Reading("Basic type", basic.optInt("type").toString()))
+                add(Reading("Basic mask", basic.optLong("mask").toString()))
+                add(Reading("Basic level", basic.optInt("level").toString()))
+                add(Reading("Basic period", basic.optInt("period_ms").toString()))
+            }
             add(Reading("Active channels", Integer.bitCount(json.optLong("active_mask").toInt()).toString()))
             add(Reading("Available channels", Integer.bitCount(json.optLong("available_mask").toInt()).toString()))
             add(Reading("Firmware", json.optString("firmware")))
@@ -89,9 +97,23 @@ object Spooboola {
                 suffix = "effects/set"; payload = "effect=$value" }
             "brightness", "speed" -> { if (value !in 0..1000) return null
                 suffix = "effects/set"; payload = "$action=$value" }
+            "fixture_mask", "cycle_seconds" -> {
+                if (action == "fixture_mask" && value !in 1..65535 || action == "cycle_seconds" && value !in 0..3600) return null
+                suffix = "effects/set"; payload = "$action=$value"
+            }
             "preset" -> { if (value !in 0..7) return null
                 suffix = "preset/set"; payload = value.toString() }
             else -> {
+                if (action.startsWith("basic:")) {
+                    val fields = action.removePrefix("basic:").split(":").map { it.toLongOrNull() ?: return null }
+                    if (fields.size != 4 || fields[0] !in 0L..5L || fields[1] !in 0L..0xffffffffL || fields[2] !in 0L..1000L || fields[3] !in 100L..60000L || (fields[0] != 0L && fields[1] == 0L)) return null
+                    return "$prefix/effect/set" to "type=${fields[0]},mask=${fields[1]},level=${fields[2]},period=${fields[3]}"
+                }
+                if (action.startsWith("audio:")) {
+                    val fields = action.removePrefix("audio:").split(":").map { it.toIntOrNull() ?: return null }
+                    if (fields.size != 5 || fields[0] !in 0..1 || fields[1] !in -2..21 || fields[1] in listOf(3,4) || fields.drop(2).any { it !in 0..1000 }) return null
+                    return "$prefix/audio/set" to "enabled=${fields[0]},gpio=${fields[1]},sensitivity=${fields[2]},attack=${fields[3]},decay=${fields[4]}"
+                }
                 val channel = channelCommand.matchEntire(action)
                 val group = groupCommand.matchEntire(action)
                 if (value !in 0..1000) return null

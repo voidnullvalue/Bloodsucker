@@ -900,6 +900,49 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
         Button({ vm.spoo(d, "random") }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("Random effect") }
         Button({ vm.spoo(d, "all_off") }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("All off") }
     }
+    Collapsible("Fixture selection and cycling") {
+        var mask by rememberSaveable(d.key) { mutableStateOf(d.readings.firstOrNull { it.label == "Fixture mask" }?.value ?: "") }
+        var cycle by rememberSaveable(d.key) { mutableStateOf("") }
+        OutlinedTextField(mask, { mask = it }, label = { Text("Fixture bitmask (1–65535)") }, enabled = enabled)
+        Button({ mask.toIntOrNull()?.let { vm.spoo(d, "fixture_mask", it) } }, enabled = enabled && (mask.toIntOrNull() ?: -1) in 1..65535) { Text("Apply fixture mask") }
+        OutlinedTextField(cycle, { cycle = it }, label = { Text("Cycle seconds (0 = disabled)") }, enabled = enabled)
+        Button({ cycle.toIntOrNull()?.let { vm.spoo(d, "cycle_seconds", it) } }, enabled = enabled && (cycle.toIntOrNull() ?: -1) in 0..3600) { Text("Apply cycle interval") }
+    }
+    Collapsible("Groups") {
+        (0..7).forEach { index ->
+            CompactSlider("Group ${index + 1}", null, 0..1000, enabled, "") { vm.spoo(d, "group/$index", it) }
+        }
+    }
+    Collapsible("Basic effects") {
+        val types = listOf("Off", "Solid", "Breathe", "Strobe", "Chase", "Alternate")
+        var type by rememberSaveable(d.key) { mutableStateOf(0) }
+        var mask by rememberSaveable(d.key) { mutableStateOf(d.readings.firstOrNull { it.label == "Available mask" }?.value ?: "") }
+        var level by rememberSaveable(d.key) { mutableStateOf("1000") }
+        var period by rememberSaveable(d.key) { mutableStateOf("1000") }
+        ChoiceRow("Type", types[type], types.mapIndexed { i, name -> i.toString() to name }, enabled) { type = it.toInt() }
+        OutlinedTextField(mask, { mask = it }, label = { Text("Channel bitmask") }, enabled = enabled)
+        OutlinedTextField(level, { level = it }, label = { Text("Level (0–1000)") }, enabled = enabled)
+        OutlinedTextField(period, { period = it }, label = { Text("Period (100–60000 ms)") }, enabled = enabled)
+        val m = mask.toLongOrNull()
+        val valid = m != null && m in 0L..0xffffffffL && (type == 0 || m != 0L) && (level.toIntOrNull() ?: -1) in 0..1000 && (period.toIntOrNull() ?: -1) in 100..60000
+        Button({ vm.spoo(d, "basic:$type:$mask:$level:$period") }, enabled = enabled && valid) { Text("Apply basic effect") }
+    }
+    Collapsible("Microphone configuration") {
+        Text("Firmware does not report saved microphone settings. Applying replaces the complete configuration.")
+        var active by rememberSaveable(d.key) { mutableStateOf(false) }
+        var gpio by rememberSaveable(d.key) { mutableStateOf("-2") }
+        var sensitivity by rememberSaveable(d.key) { mutableStateOf("600") }
+        var attack by rememberSaveable(d.key) { mutableStateOf("700") }
+        var decay by rememberSaveable(d.key) { mutableStateOf("350") }
+        Row { Checkbox(active, { active = it }, enabled = enabled); Text("Enable microphone") }
+        OutlinedTextField(gpio, { gpio = it }, label = { Text("Input GPIO (-2 factory, -1 disabled)") }, enabled = enabled)
+        OutlinedTextField(sensitivity, { sensitivity = it }, label = { Text("Sensitivity (0–1000)") }, enabled = enabled)
+        OutlinedTextField(attack, { attack = it }, label = { Text("Attack (0–1000)") }, enabled = enabled)
+        OutlinedTextField(decay, { decay = it }, label = { Text("Decay (0–1000)") }, enabled = enabled)
+        val pin = gpio.toIntOrNull()
+        val valid = pin != null && pin in -2..21 && pin !in listOf(3, 4) && listOf(sensitivity, attack, decay).all { (it.toIntOrNull() ?: -1) in 0..1000 }
+        Button({ vm.spoo(d, "audio:${if (active) 1 else 0}:$gpio:$sensitivity:$attack:$decay") }, enabled = enabled && valid) { Text("Apply microphone settings") }
+    }
     Collapsible("Presets") {
         (0..7).forEach { index -> TextButton({ vm.spoo(d, "preset", index) }, enabled = enabled) { Text("Preset ${index + 1}") } }
     }
