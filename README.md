@@ -3,8 +3,8 @@
 A native Material 3 smart-home client for the MQTT broker at
 `tcp://192.168.88.14:1883`. It continuously discovers WLED lights, locally
 bridged TP-Link Kasa/KL125 lights, Govee BLE sensors, weather, Matter endpoints,
-gateway switches, Wake-on-LAN devices, the explicit ESPHome Geo Lamp, and the
-explicit H801 projector.
+gateway switches, Wake-on-LAN devices, the explicit ESPHome Geo Lamp, the
+explicit H801 projector, and local MQTT garage doors.
 
 ## Build
 
@@ -212,3 +212,35 @@ Tap the search icon in the top app bar from any tab. Search opens a single list 
 ## Compact dashboard (0.2.0)
 
 The unified list has global search, category filters, compact power controls, device sheets, and long-press options for pinning, hiding, renaming and quick actions. The arrangement icon opens drag reorder with edge scrolling and accessible move actions. Existing ordering is migrated by physical-device identity. Gateway effect and maintenance catalogs are cached; ambiguous multi-light catalogs are not assigned to the wrong entity. Select and text controls require explicit writable metadata with an exact command topic, and select options must be supplied. The current gateway does not expose all such metadata. Existing native projector safeguards remain in force.
+
+## Garage doors
+
+Bloodsucker discovers **Garage Door** through the existing MQTT wildcard subscription.
+Find it under All or Other. Tap the row for position, availability, fault text and
+motion controls. Use the device options to rename, assign a room, pin or hide it.
+The door has no quick action or power toggle.
+
+The default root is `garage`. Additional controllers can use `garage/<id>` with
+a stable alphanumeric, underscore or hyphen identifier. Each root has its own
+dashboard identity. Publish retained status on these paths relative to the root.
+
+| Path | Values |
+| --- | --- |
+| `availability` | `online` or `offline` |
+| `door/state` | `OPEN`, `CLOSED` or `UNKNOWN` |
+| `door/error` | Any fault blocks motion. Clear with an empty retained payload. |
+| `door/set` | Bloodsucker sends only `OPEN` or `CLOSE`, QoS 0, never retained. |
+
+Only the opposite direction is available from a known position while connected,
+online and fault-free. Confirm each request in the dialog. The displayed position
+comes from the controller. Controls stay locked until the target is reported or
+the 30-second wait expires. Check the door before retrying an unconfirmed request.
+Reconnecting rebuilds status from the broker and never retries a command.
+
+### MSG100 commissioning
+
+The current bridge rejects motion. Keep that restriction until the magnet is
+installed, the sensor reliably distinguishes both positions, and command
+authorization and replay protection are in place. Verify the bridge reports availability, clears the
+retained sensor fault and rejects unauthorized commands before enabling motion.
+The app's confirmation dialog does not provide broker authorization.

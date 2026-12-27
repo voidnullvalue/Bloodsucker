@@ -207,6 +207,7 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
     fun projectorMotorSpeed(speed: Int) = report(repository.setProjectorMotorSpeed(speed))
     fun projectorMode(mode: ProjectorMode) = report(repository.setProjectorMode(mode))
     fun projectorAllOff() = report(repository.projectorAllOff())
+    fun moveDoor(d: SmartDevice, motion: DoorMotion) = report(repository.moveDoor(d, motion))
     fun wake(d: SmartDevice) = report(repository.wake(d))
     fun wledApi(d: SmartDevice, prefix: String, value: Int) = report(repository.wledApi(d, prefix, value))
     fun wledColor(d: SmartDevice, color: String) = report(repository.setWledColor(d, color))
@@ -233,7 +234,7 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
 private val LocalAvailability = compositionLocalOf { AvailabilityPresentation() }
 private val LocalUnconfirmed = compositionLocalOf<() -> Unit> { {} }
 @Composable private fun shownOnline(device: SmartDevice): Boolean =
-    LocalAvailability.current.devices[device.key] ?: device.online
+    if (device.garage != null) device.online else LocalAvailability.current.devices[device.key] ?: device.online
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun App(vm: MainViewModel = model()) {
@@ -379,6 +380,11 @@ private val LocalUnconfirmed = compositionLocalOf<() -> Unit> { {} }
     val powerDevice = group.powerDevice
     val summary = buildList {
         if (!online) add("Offline")
+        p.garage?.let {
+            add(it.position.label)
+            if (online) add("Online")
+            if (it.fault != null) add("Fault")
+        }
         if (group.hidden) add("Hidden")
         if (group.room.isNotBlank()) add(group.room)
         group.readings.filter { DashboardModel.environmental(it.label) }.take(2).forEach { add(it.value) }
@@ -480,6 +486,7 @@ private fun runQuick(group: DashboardGroup, choice: QuickChoice, vm: MainViewMod
             item(key = "native", contentType = "native") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     when (p.kind) {
+                        DeviceKind.GARAGE_DOOR -> GarageDoorCard(p, group.name, connected, vm)
                         DeviceKind.WLED -> CompactWled(p, vm, enabled)
                         DeviceKind.KASA -> CompactKasa(p, vm, enabled)
                         DeviceKind.ESPHOME -> CompactEsphome(p, vm, enabled)
@@ -862,6 +869,50 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
     }
 }
 
+@Composable private fun GarageDoorCard(d: SmartDevice, name: String, connected: Boolean, vm: MainViewModel) {
+    val door = d.garage ?: return
+    var confirm by remember(d.key, door, connected, d.online) { mutableStateOf<DoorMotion?>(null) }
+    val tint = when (door.position) {
+        DoorPosition.OPEN -> MaterialTheme.colorScheme.primary
+        DoorPosition.CLOSED -> Color(0xFF00897B)
+        DoorPosition.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.Garage, null, tint = tint)
+                Text(door.position.label, Modifier.weight(1f), color = tint, style = MaterialTheme.typography.titleMedium)
+                Text(if (connected && d.online) "Online" else "Offline")
+            }
+            door.fault?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (door.pending != null) Text("Waiting for a position update…")
+            if (door.unconfirmed) Text("Motion unconfirmed. Check the door before retrying.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DoorMotion.entries.forEach { motion ->
+                    Button({ confirm = motion }, Modifier.weight(1f),
+                        enabled = connected && d.canMoveDoor(motion) && confirm == null) { Text(motion.label) }
+                }
+            }
+        }
+    }
+    confirm?.let { motion ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("${motion.label} $name?") },
+            text = { Text("Check that the doorway is clear before moving the door.") },
+            confirmButton = {
+                TextButton({
+                    if (confirm == motion) {
+                        confirm = null
+                        vm.moveDoor(d, motion)
+                    }
+                }) { Text(motion.label) }
+            },
+            dismissButton = { TextButton({ confirm = null }) { Text("Cancel") } }
+        )
+    }
+}
+
 @Composable private fun CompactWled(d: SmartDevice, vm: MainViewModel, enabled: Boolean) {
     PowerRow("Power", d.power ?: d.level?.let { it > 0 }, enabled) { vm.setPower(d, it) }
     CompactSlider("Brightness", d.level?.let(EsphomeLight::brightnessToPercent), 0..100, enabled, "%") { vm.setLevel(d, EsphomeLight.percentToBrightness(it)) }
@@ -1063,7 +1114,7 @@ private fun connectionText(s: AppState) = when (s.connection) {
     ConnectionState.CONNECTING -> if (s.lastError == null) "Connecting…" else "Reconnecting…"
 }
 private fun freshness(d: SmartDevice): String { if (!d.online) return "Offline"; if (d.lastSeen <= 0L) return "Last seen unknown"; val mins = (System.currentTimeMillis() - d.lastSeen) / 60_000; return when { mins < 1 -> "Just now"; mins < 60 -> "$mins min ago"; else -> "Stale" } }
-private fun kindIcon(k: DeviceKind) = when (k) { DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.SPOOBOOLA -> Icons.Outlined.Lightbulb; DeviceKind.PROJECTOR -> Icons.Outlined.Videocam; DeviceKind.GOVEE -> Icons.Outlined.Thermostat; DeviceKind.MATTER -> Icons.Outlined.Air; DeviceKind.SWITCH -> Icons.Outlined.ToggleOn; DeviceKind.WEATHER -> Icons.Outlined.WbSunny; DeviceKind.SENSOR -> Icons.Outlined.Sensors; DeviceKind.WAKE -> Icons.Outlined.Computer; DeviceKind.CONTROL -> Icons.Outlined.Tune }
-private fun kindColor(k: DeviceKind) = when (k) { DeviceKind.WLED -> Color(0xFFFF8A34); DeviceKind.KASA -> Color(0xFFFF8A34); DeviceKind.ESPHOME -> Color(0xFFF59E0B); DeviceKind.PROJECTOR -> Color(0xFF7C3AED); DeviceKind.SPOOBOOLA -> Color(0xFF7C3AED); DeviceKind.GOVEE -> Color(0xFF0D9488); DeviceKind.MATTER -> Color(0xFF7C3AED); DeviceKind.SWITCH -> Color(0xFF2563EB); DeviceKind.WEATHER -> Color(0xFFE9A700); DeviceKind.SENSOR -> Color(0xFF0891B2); DeviceKind.WAKE -> Color(0xFF475569); DeviceKind.CONTROL -> Color(0xFFDB2777) }
+private fun kindIcon(k: DeviceKind) = when (k) { DeviceKind.GARAGE_DOOR -> Icons.Outlined.Garage; DeviceKind.WLED, DeviceKind.KASA, DeviceKind.ESPHOME, DeviceKind.SPOOBOOLA -> Icons.Outlined.Lightbulb; DeviceKind.PROJECTOR -> Icons.Outlined.Videocam; DeviceKind.GOVEE -> Icons.Outlined.Thermostat; DeviceKind.MATTER -> Icons.Outlined.Air; DeviceKind.SWITCH -> Icons.Outlined.ToggleOn; DeviceKind.WEATHER -> Icons.Outlined.WbSunny; DeviceKind.SENSOR -> Icons.Outlined.Sensors; DeviceKind.WAKE -> Icons.Outlined.Computer; DeviceKind.CONTROL -> Icons.Outlined.Tune }
+private fun kindColor(k: DeviceKind) = when (k) { DeviceKind.GARAGE_DOOR -> Color(0xFF2563EB); DeviceKind.WLED -> Color(0xFFFF8A34); DeviceKind.KASA -> Color(0xFFFF8A34); DeviceKind.ESPHOME -> Color(0xFFF59E0B); DeviceKind.PROJECTOR -> Color(0xFF7C3AED); DeviceKind.SPOOBOOLA -> Color(0xFF7C3AED); DeviceKind.GOVEE -> Color(0xFF0D9488); DeviceKind.MATTER -> Color(0xFF7C3AED); DeviceKind.SWITCH -> Color(0xFF2563EB); DeviceKind.WEATHER -> Color(0xFFE9A700); DeviceKind.SENSOR -> Color(0xFF0891B2); DeviceKind.WAKE -> Color(0xFF475569); DeviceKind.CONTROL -> Color(0xFFDB2777) }
 
 @Composable private fun BloodsuckerTheme(content: @Composable () -> Unit) { val dark = androidx.compose.foundation.isSystemInDarkTheme(); MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFFF8298), onPrimary = Color(0xFF570017), primaryContainer = Color(0xFF850C31), onPrimaryContainer = Color(0xFFFFD9DF), secondary = Color(0xFFB5C8E1), background = Color(0xFF141119), surface = Color(0xFF19151E)) else lightColorScheme(primary = Color(0xFFB41539), onPrimary = Color.White, primaryContainer = Color(0xFFFFD9DF), onPrimaryContainer = Color(0xFF42000E), secondary = Color(0xFF495E79), background = Color(0xFFFFF8FA), surface = Color(0xFFFFF8FA)), typography = Typography(), content = content) }

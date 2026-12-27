@@ -330,6 +330,37 @@ class HomeRepository internal constructor(
      */
     fun projectorAllOff(): Boolean = enqueueProjectorAllOff()
 
+    fun moveDoor(device: SmartDevice, motion: DoorMotion): Boolean = synchronized(stateLock) {
+        val snapshot = state.value
+        val current = snapshot.devices.firstOrNull { it.key == device.key } ?: return false
+        if (snapshot.connection != ConnectionState.CONNECTED || !current.canMoveDoor(motion) ||
+            current.garage != device.garage) return false
+
+        val request = PendingMotion(motion)
+        updateDoor(current.key) { it.copy(pending = request, unconfirmed = false) }
+        fun expire() = synchronized(stateLock) {
+            updateDoor(current.key) {
+                if (it.pending === request) it.copy(pending = null, unconfirmed = true) else it
+            }
+        }
+        val accepted = transport.publishWithCompletion(current.commandTopic, motion.name) { written ->
+            if (!written) expire()
+        }
+        if (accepted) scope.launch {
+            delay(30_000L)
+            expire()
+        } else expire()
+        accepted
+    }
+
+    private fun updateDoor(key: String, change: (GarageState) -> GarageState) {
+        mutable.update { state ->
+            state.copy(devices = state.devices.map {
+                if (it.key == key && it.garage != null) it.copy(garage = change(it.garage)) else it
+            })
+        }
+    }
+
     fun wake(device: SmartDevice) = if (device.kind == DeviceKind.WAKE) publishValidated("wol/${device.key.substringAfter(':')}/", "wake") else false
     fun setWledColor(device: SmartDevice, color: String): Boolean {
         val normalized = color.trim().uppercase().let { if (it.startsWith('#')) it else "#$it" }
@@ -643,7 +674,9 @@ class HomeRepository internal constructor(
             spooboolaAvailabilityEpochs.clear()
             spooboolaOfflineEpochs.clear()
             mutable.update { current -> current.copy(devices = current.devices.map {
-                if (EsphomeDiscovery.isAir(it) || it.kind == DeviceKind.SPOOBOOLA) it.copy(online = false, explicitAvailability = false) else it
+                if (it.kind == DeviceKind.GARAGE_DOOR) {
+                    it.copy(online = false, explicitAvailability = false, garage = GarageState(session = connectionEpoch.get()))
+                } else if (EsphomeDiscovery.isAir(it) || it.kind == DeviceKind.SPOOBOOLA) it.copy(online = false, explicitAvailability = false) else it
             }) }
             // With no dedicated projector transport the projector shares this
             // connection, so its session/epochs must follow the wildcard link.
@@ -728,7 +761,9 @@ class HomeRepository internal constructor(
                     val alias = prefs.getString("alias:${incoming.key}", null)
                     val room = prefs.getString("room:${incoming.key}", "") ?: ""
                     val fav = incoming.key in prefs.getStringSet("favorites", emptySet())
-                    val merged = merge(old, incoming, retained)
+                    val merged = if (incoming.kind == DeviceKind.GARAGE_DOOR) {
+                        GarageDoor.merge(old, incoming, retained, connectionEpoch.get())
+                    } else merge(old, incoming, retained)
                     val personalized = merged.copy(name = alias?.takeIf(String::isNotBlank) ?: merged.name, room = room, favorite = fav)
                     // Sort only when membership or a sort key changes. Telemetry
                     // updates do not change device order; replace the existing slot.

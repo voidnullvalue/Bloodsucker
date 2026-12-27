@@ -4,6 +4,7 @@ import com.bloodsucker.home.data.EsphomeLight
 import com.bloodsucker.home.data.EsphomeDiscovery
 import com.bloodsucker.home.data.ProjectorH801
 import com.bloodsucker.home.data.Spooboola
+import com.bloodsucker.home.data.GarageDoor
 import com.bloodsucker.home.model.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +26,9 @@ object TopicDiscovery {
     private val matterHiddenClusters = setOf(3, 29, 31, 40, 48, 49, 51, 52, 53, 54, 60, 62)
 
     fun parse(topic: String, bytes: ByteArray, now: Long = System.currentTimeMillis()): DiscoveryResult {
+        if (topic.startsWith("garage/") && !secret.containsMatchIn(topic)) {
+            GarageDoor.parse(topic, bytes, now)?.let { return DiscoveryResult(it, recognized = true) }
+        }
         if (topic.startsWith("\$SYS/") || secret.containsMatchIn(topic) || bytes.size > 64 * 1024) return DiscoveryResult()
         val payload = bytes.toString(Charsets.UTF_8).trim()
         Spooboola.parse(topic, payload, now)?.let { return DiscoveryResult(it.device, recognized = true) }

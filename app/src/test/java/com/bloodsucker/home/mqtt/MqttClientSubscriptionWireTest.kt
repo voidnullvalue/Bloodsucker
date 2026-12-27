@@ -28,6 +28,42 @@ import org.junit.Test
  * native retained snapshots before the wildcard replay flood.
  */
 class MqttClientSubscriptionWireTest {
+    @Test fun garageCommandsUseNonRetainedQosZeroOnTheExistingConnection() {
+        val ready = CountDownLatch(1)
+        val received = CountDownLatch(2)
+        val packets = CopyOnWriteArrayList<Pair<Int, ByteArray>>()
+        val broker = FakeBroker { _, input, output ->
+            readPolicy(input)
+            writePublish(output, "garage/door/state", "CLOSED", retained = true)
+            repeat(2) {
+                packets += readPacket(input)
+                received.countDown()
+            }
+        }
+        val client = MqttClient(CoroutineScope(Dispatchers.IO), { _, _ -> }, { topic, _, retained ->
+            if (topic == "garage/door/state" && retained) ready.countDown()
+        })
+        try {
+            client.connect("tcp://127.0.0.1:${broker.port}", "garage-wire-test")
+            assertTrue(ready.await(5, TimeUnit.SECONDS))
+            for (motion in listOf("OPEN", "CLOSE")) {
+                val flushed = CountDownLatch(1)
+                assertTrue(client.publish("garage/door/set", motion) { if (it) flushed.countDown() })
+                assertTrue(flushed.await(5, TimeUnit.SECONDS))
+            }
+            assertTrue(received.await(5, TimeUnit.SECONDS))
+            assertEquals(listOf("OPEN", "CLOSE"), packets.map { (header, body) ->
+                assertEquals(0x30, header)
+                val input = DataInputStream(body.inputStream())
+                assertEquals("garage/door/set", input.readUTF())
+                input.readBytes().decodeToString()
+            })
+        } finally {
+            client.disconnect()
+            broker.close()
+        }
+    }
+
     private val discoverySubscriptions = listOf(
         "esphome/discover/+", "wled/+/status", "kasa/+/availability",
         "wled/+/v", "wled/+/g", "kasa/+/state",
