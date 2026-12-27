@@ -4,12 +4,13 @@ import com.bloodsucker.home.model.*
 
 /** Normalized bridge contract. Each optional controller id owns an independent topic root. */
 internal object GarageDoor {
-    private val status = Regex("""(garage(?:/[A-Za-z0-9_-]+)?)/(availability|door/state|door/error)""")
+    private val status = Regex("""(garage(?:/[A-Za-z0-9_-]+)?)/(availability|door/state|door/contact|door/error)""")
 
     fun parse(topic: String, bytes: ByteArray, now: Long): SmartDevice? {
         val (root, field) = status.matchEntire(topic)?.destructured ?: return null
         val payload = if (bytes.size <= 1024) bytes.decodeToString() else null
         val garage = when (field) {
+            "door/contact" -> GarageState(contact = when (payload) { "0" -> 0; "1" -> 1; else -> null })
             "door/state" -> GarageState(position = DoorPosition.entries.find { it.name == payload } ?: DoorPosition.UNKNOWN)
             "door/error" -> GarageState(fault = when {
                 bytes.isEmpty() -> null
@@ -34,6 +35,7 @@ internal object GarageDoor {
         val incoming = requireNotNull(update.garage)
         val next = when {
             update.explicitAvailability -> previous
+            topic.endsWith("/contact") -> previous.copy(contact = incoming.contact)
             topic.endsWith("/error") -> previous.copy(fault = incoming.fault)
             else -> previous.copy(position = incoming.position)
         }

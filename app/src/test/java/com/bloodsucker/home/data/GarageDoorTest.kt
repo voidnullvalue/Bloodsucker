@@ -57,6 +57,22 @@ class GarageDoorTest {
         }
     }
 
+    @Test fun contactIsIndependentOfPositionAndAuthorization() {
+        sim.emit("availability", "online")
+        sim.emit("door/state", "UNKNOWN")
+        sim.emit("door/contact", "0")
+        assertEquals(0, door.garage?.contact)
+        assertEquals(DoorPosition.UNKNOWN, door.garage?.position)
+        sim.emit("door/contact", "1")
+        assertEquals(1, door.garage?.contact)
+        assertEquals(DoorPosition.UNKNOWN, door.garage?.position)
+        sim.emit("door/challenge", "a".repeat(32), retained = true)
+        assertFalse(repo.supervisedDoor(door, DoorMotion.CLOSE))
+        sim.emit("door/challenge", "a".repeat(32))
+        assertFalse(repo.supervisedDoor(door, DoorMotion.OPEN)) // No Android key on the test JVM
+        assertTrue(sim.commands.isEmpty())
+    }
+
     @Test fun retainedBridgeSnapshotFormsOneEditableDashboardGroup() {
         val error = "SENSOR_MAGNET_MISSING: position unknown, commands disabled"
         sim.emit("door/set", "OPEN", true)

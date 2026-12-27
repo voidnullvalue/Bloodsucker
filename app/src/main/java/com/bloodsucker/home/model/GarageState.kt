@@ -14,7 +14,9 @@ data class GarageState(
     val liveTopics: Set<String> = emptySet(),
     val session: Long = 0,
     val pending: PendingMotion? = null,
-    val unconfirmed: Boolean = false
+    val unconfirmed: Boolean = false,
+    val contact: Int? = null,
+    val receipt: String? = null
 )
 
 fun SmartDevice.canMoveDoor(motion: DoorMotion): Boolean =

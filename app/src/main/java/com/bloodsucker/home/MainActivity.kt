@@ -79,6 +79,7 @@ import kotlinx.coroutines.launch
 import com.bloodsucker.home.data.EsphomeLight
 import com.bloodsucker.home.data.EsphomeDiscovery
 import com.bloodsucker.home.data.HomeRepository
+import com.bloodsucker.home.data.GarageAuth
 import com.bloodsucker.home.data.ProjectorH801
 import com.bloodsucker.home.data.Spooboola
 import com.bloodsucker.home.data.SpooboolaFixture
@@ -207,7 +208,13 @@ class MainViewModel(private val repository: HomeRepository) : androidx.lifecycle
     fun projectorMotorSpeed(speed: Int) = report(repository.setProjectorMotorSpeed(speed))
     fun projectorMode(mode: ProjectorMode) = report(repository.setProjectorMode(mode))
     fun projectorAllOff() = report(repository.projectorAllOff())
-    fun moveDoor(d: SmartDevice, motion: DoorMotion) = report(repository.moveDoor(d, motion))
+    fun moveDoor(d: SmartDevice, motion: DoorMotion) {
+        if (d.commandTopic != "garage/door/set") {
+            report(repository.moveDoor(d, motion))
+        } else if (repository.supervisedDoor(d, motion)) {
+            notices.tryEmit("Request submitted. Watch the door. Movement is unconfirmed.")
+        } else notices.tryEmit("Request not sent. Check the garage key and bridge connection.")
+    }
     fun wake(d: SmartDevice) = report(repository.wake(d))
     fun wledApi(d: SmartDevice, prefix: String, value: Int) = report(repository.wledApi(d, prefix, value))
     fun wledColor(d: SmartDevice, color: String) = report(repository.setWledColor(d, color))
@@ -871,6 +878,11 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
 
 @Composable private fun GarageDoorCard(d: SmartDevice, name: String, connected: Boolean, vm: MainViewModel) {
     val door = d.garage ?: return
+    val manual = d.commandTopic == "garage/door/set"
+    var configured by remember(d.key) { mutableStateOf(manual && GarageAuth.configured()) }
+    var editing by remember(d.key) { mutableStateOf(false) }
+    var entry by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
     var confirm by remember(d.key, door, connected, d.online) { mutableStateOf<DoorMotion?>(null) }
     val tint = when (door.position) {
         DoorPosition.OPEN -> MaterialTheme.colorScheme.primary
@@ -885,12 +897,39 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
                 Text(if (connected && d.online) "Online" else "Offline")
             }
             door.fault?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (manual) {
+                Text(when (door.contact) {
+                    0 -> "Sensor reports magnet present"
+                    1 -> "Sensor reports magnet absent"
+                    else -> "No contact reading"
+                })
+                door.receipt?.let { Text(it) }
+                Text("Supervised operation only. Confirm actual position by sight.")
+                TextButton({ editing = !editing; entry = ""; failed = false }) {
+                    Text(if (editing) "Cancel" else if (configured) "Replace garage key" else "Add garage key")
+                }
+                if (editing) {
+                    OutlinedTextField(entry, { entry = it.trim().take(32) }, singleLine = true,
+                        label = { Text("32 hexadecimal characters") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
+                    TextButton({
+                        failed = !GarageAuth.importKey(entry)
+                        entry = ""
+                        if (!failed) { configured = true; editing = false }
+                    }, enabled = entry.length == 32) { Text("Save in Android Keystore") }
+                    if (failed) Text("Unable to store key", color = MaterialTheme.colorScheme.error)
+                }
+            }
             if (door.pending != null) Text("Waiting for a position update…")
             if (door.unconfirmed) Text("Motion unconfirmed. Check the door before retrying.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DoorMotion.entries.forEach { motion ->
                     Button({ confirm = motion }, Modifier.weight(1f),
-                        enabled = connected && d.canMoveDoor(motion) && confirm == null) { Text(motion.label) }
+                        enabled = connected && confirm == null &&
+                            (if (manual) configured && !editing && d.online && d.explicitAvailability
+                             else d.canMoveDoor(motion))) { Text(motion.label) }
                 }
             }
         }
@@ -899,14 +938,16 @@ private fun readingInt(device: SmartDevice, label: String) = device.readings.fir
         AlertDialog(
             onDismissRequest = { confirm = null },
             title = { Text("${motion.label} $name?") },
-            text = { Text("Check that the doorway is clear before moving the door.") },
+            text = { Text(if (manual)
+                "I can see the stationary door, have checked its physical position and can stop it. Everyone is clear. The sensor may be wrong. A pulse can move the door in either direction. I will watch until it stops."
+                else "Check that the doorway is clear before moving the door.") },
             confirmButton = {
                 TextButton({
                     if (confirm == motion) {
                         confirm = null
                         vm.moveDoor(d, motion)
                     }
-                }) { Text(motion.label) }
+                }) { Text(if (manual) "Supervise and send ${motion.label}" else motion.label) }
             },
             dismissButton = { TextButton({ confirm = null }) { Text("Cancel") } }
         )

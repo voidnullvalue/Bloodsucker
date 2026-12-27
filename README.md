@@ -220,27 +220,37 @@ Find it under All or Other. Tap the row for position, availability, fault text a
 motion controls. Use the device options to rename, assign a room, pin or hide it.
 The door has no quick action or power toggle.
 
-The default root is `garage`. Additional controllers can use `garage/<id>` with
-a stable alphanumeric, underscore or hyphen identifier. Each root has its own
-dashboard identity. Publish retained status on these paths relative to the root.
+### Supervised MSG100 operation
 
-| Path | Values |
+The default `garage` card uses an authenticated local bridge. Get the 32 hexadecimal
+characters from the bridge host's private `~/.config/meross/msg100/phone.key` file.
+Use **Add garage key** and **Save in Android Keystore** on the phone. Do not send
+the key in chat, commit it or use the native Meross key. To revoke access, replace
+the phone key on the host, restart the bridge and enroll only trusted phones again.
+
+Use the controls in person. Confirm the door is stationary, visually check its actual
+position, keep the path clear and stay within reach of a stop control. Confirm each
+individual action. A motor with a single button input may move in either direction.
+A controller acknowledgment does not prove that the motor moved. Check the door
+before issuing another request. The app has no automatic close or reconnect replay.
+
+| Topic | Behavior |
 | --- | --- |
-| `availability` | `online` or `offline` |
-| `door/state` | `OPEN`, `CLOSED` or `UNKNOWN` |
-| `door/error` | Any fault blocks motion. Clear with an empty retained payload. |
-| `door/set` | Bloodsucker sends only `OPEN` or `CLOSE`, QoS 0, never retained. |
+| `garage/availability` | Online or offline, including the bridge's offline will |
+| `garage/door/state` | OPEN, CLOSED or UNKNOWN. A temporary magnet cannot establish position. |
+| `garage/door/contact` | 0 means magnet detected, 1 means absent. Shown separately. |
+| `garage/door/error` | Operation error. An empty payload clears it. |
+| `garage/door/set` | Authenticated OPEN or CLOSE, QoS 0, never retained |
+| `garage/door/challenge` | Short-lived random challenge, never retained |
+| `garage/door/result` | Authenticated receipt matched to the last request, never retained |
 
-Only the opposite direction is available from a known position while connected,
-online and fault-free. Confirm each request in the dialog. The displayed position
-comes from the controller. Controls stay locked until the target is reported or
-the 30-second wait expires. Check the door before retrying an unconfirmed request.
-Reconnecting rebuilds status from the broker and never retries a command.
+For MQTT 3.1.1 the app sends four space-separated fields on the set topic.
+They are the uppercase action, current 32-hex challenge, fresh 32-hex nonce and
+hex HMAC-SHA256 over the topic and first three fields joined with single spaces.
+The bridge accepts a challenge for five seconds and consumes each nonce once.
+The app verifies the HMAC over the result topic, action, nonce and receipt code
+separated by spaces. No key travels over MQTT. The broker still controls access
+to telemetry and native device traffic. Use a trusted network.
 
-### MSG100 commissioning
-
-The current bridge rejects motion. Keep that restriction until the magnet is
-installed, the sensor reliably distinguishes both positions, and command
-authorization and replay protection are in place. Verify the bridge reports availability, clears the
-retained sensor fault and rejects unauthorized commands before enabling motion.
-The app's confirmation dialog does not provide broker authorization.
+Other controllers under `garage/<id>` retain the original position-dependent
+controls, pending action handling and fault checks.

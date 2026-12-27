@@ -330,6 +330,34 @@ class HomeRepository internal constructor(
      */
     fun projectorAllOff(): Boolean = enqueueProjectorAllOff()
 
+    private var lastManualRequest: Pair<String, String>? = null
+    private var garageChallenge: Pair<String, Long>? = null
+
+    // Called only by the attended confirmation dialog. Never enqueue for reconnection.
+    fun supervisedDoor(device: SmartDevice, motion: DoorMotion): Boolean = synchronized(stateLock) {
+        val current = state.value.devices.firstOrNull { it.key == device.key } ?: return false
+        if (state.value.connection != ConnectionState.CONNECTED ||
+            current.kind != DeviceKind.GARAGE_DOOR || current.commandTopic != "garage/door/set" ||
+            !current.online || !current.explicitAvailability) return false
+        val (challenge, received) = garageChallenge ?: return false
+        if (System.nanoTime() - received > 3_000_000_000L) return false
+        val signed = runCatching { GarageAuth.request(motion.name, challenge) }.getOrNull() ?: return false
+        val request = motion.name to signed.split(' ')[2]
+        if (!transport.publish(current.commandTopic, signed)) return false
+        lastManualRequest = request
+        updateDoor(current.key) { it.copy(receipt = "Waiting for controller acknowledgment…") }
+        scope.launch {
+            delay(16_000)
+            synchronized(stateLock) {
+                if (lastManualRequest == request) {
+                    lastManualRequest = null
+                    updateDoor(current.key) { it.copy(receipt = "No authenticated reply. Check the key and door before retrying.") }
+                }
+            }
+        }
+        true
+    }
+
     fun moveDoor(device: SmartDevice, motion: DoorMotion): Boolean = synchronized(stateLock) {
         val snapshot = state.value
         val current = snapshot.devices.firstOrNull { it.key == device.key } ?: return false
@@ -669,6 +697,8 @@ class HomeRepository internal constructor(
         // A new or lost connection never replays queued native commands.
         cancelProjectorQueue()
         synchronized(stateLock) {
+            lastManualRequest = null
+            garageChallenge = null
             if (connected) connectionEpoch.incrementAndGet()
             airAvailabilityEpoch = -1L
             spooboolaAvailabilityEpochs.clear()
@@ -703,6 +733,25 @@ class HomeRepository internal constructor(
     }
 
     private fun messageReceived(topic: String, bytes: ByteArray, retained: Boolean) {
+        if (topic == "garage/door/result") {
+            if (!retained && bytes.size <= 4096) synchronized(stateLock) {
+                val (action, nonce) = lastManualRequest ?: return
+                val text = runCatching {
+                    val obj = JSONObject(bytes.decodeToString())
+                    if (obj.getString("nonce") != nonce || obj.getString("action") != action) return
+                    GarageAuth.receipt(action, nonce, obj.getString("code"), obj.getString("mac"))
+                }.getOrNull() ?: return
+                lastManualRequest = null
+                updateDoor("garage:garage") { it.copy(receipt = text) }
+            }
+            return
+        }
+        if (topic == "garage/door/challenge") {
+            if (!retained && bytes.size == 32) synchronized(stateLock) {
+                garageChallenge = bytes.decodeToString() to System.nanoTime()
+            }
+            return
+        }
         // The dedicated projector connection owns H801 state. Ignore the stale
         // wildcard duplicate so a delayed replay can never override it.
         if (dedicatedProjectorTransport != null && topic in ProjectorH801.topics) return
