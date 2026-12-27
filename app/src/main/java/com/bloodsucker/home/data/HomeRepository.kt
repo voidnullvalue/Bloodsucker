@@ -341,9 +341,9 @@ class HomeRepository internal constructor(
             !current.online || !current.explicitAvailability) return false
         val (challenge, received) = garageChallenge ?: return false
         if (System.nanoTime() - received > 3_000_000_000L) return false
-        val signed = runCatching { GarageAuth.request(motion.name, challenge) }.getOrNull() ?: return false
-        val request = motion.name to signed.split(' ')[2]
-        if (!transport.publish(current.commandTopic, signed)) return false
+        val nonce = UUID.randomUUID().toString().replace("-", "")
+        val request = motion.name to nonce
+        if (!transport.publish(current.commandTopic, "${motion.name} $challenge $nonce")) return false
         lastManualRequest = request
         updateDoor(current.key) { it.copy(receipt = "Waiting for controller acknowledgment…") }
         scope.launch {
@@ -351,7 +351,7 @@ class HomeRepository internal constructor(
             synchronized(stateLock) {
                 if (lastManualRequest == request) {
                     lastManualRequest = null
-                    updateDoor(current.key) { it.copy(receipt = "No authenticated reply. Check the key and door before retrying.") }
+                    updateDoor(current.key) { it.copy(receipt = "No controller reply. Check the door before retrying.") }
                 }
             }
         }
@@ -739,7 +739,12 @@ class HomeRepository internal constructor(
                 val text = runCatching {
                     val obj = JSONObject(bytes.decodeToString())
                     if (obj.getString("nonce") != nonce || obj.getString("action") != action) return
-                    GarageAuth.receipt(action, nonce, obj.getString("code"), obj.getString("mac"))
+                    when (obj.getString("code")) {
+                        "ACK" -> "$action acknowledged. Verify movement by sight."
+                        "DECLINED" -> "Controller declined $action."
+                        "ERROR" -> "Controller reported an error for $action."
+                        else -> null
+                    }
                 }.getOrNull() ?: return
                 lastManualRequest = null
                 updateDoor("garage:garage") { it.copy(receipt = text) }
@@ -748,7 +753,10 @@ class HomeRepository internal constructor(
         }
         if (topic == "garage/door/challenge") {
             if (!retained && bytes.size == 32) synchronized(stateLock) {
-                garageChallenge = bytes.decodeToString() to System.nanoTime()
+                val challenge = bytes.decodeToString()
+                if (challenge.all { it in '0'..'9' || it in 'a'..'f' }) {
+                    garageChallenge = challenge to System.nanoTime()
+                }
             }
             return
         }

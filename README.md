@@ -222,11 +222,9 @@ The door has no quick action or power toggle.
 
 ### Supervised MSG100 operation
 
-The default `garage` card uses an authenticated local bridge. Get the 32 hexadecimal
-characters from the bridge host's private `~/.config/meross/msg100/phone.key` file.
-Use **Add garage key** and **Save in Android Keystore** on the phone. Do not send
-the key in chat, commit it or use the native Meross key. To revoke access, replace
-the phone key on the host, restart the bridge and enroll only trusted phones again.
+The default `garage` card trusts access to the LAN MQTT broker. Any client
+that can reach the broker and publish requests can operate the door. Keep it
+restricted to trusted networks. There is no phone enrollment or key entry.
 
 Use the controls in person. Confirm the door is stationary, visually check its actual
 position, keep the path clear and stay within reach of a stop control. Confirm each
@@ -240,17 +238,14 @@ before issuing another request. The app has no automatic close or reconnect repl
 | `garage/door/state` | OPEN, CLOSED or UNKNOWN. A temporary magnet cannot establish position. |
 | `garage/door/contact` | 0 means magnet detected, 1 means absent. Shown separately. |
 | `garage/door/error` | Operation error. An empty payload clears it. |
-| `garage/door/set` | Authenticated OPEN or CLOSE, QoS 0, never retained |
+| `garage/door/set` | Supervised OPEN or CLOSE, QoS 0, never retained |
 | `garage/door/challenge` | Short-lived random challenge, never retained |
-| `garage/door/result` | Authenticated receipt matched to the last request, never retained |
+| `garage/door/result` | Correlated receipt matched to the last request, never retained |
 
-For MQTT 3.1.1 the app sends four space-separated fields on the set topic.
-They are the uppercase action, current 32-hex challenge, fresh 32-hex nonce and
-hex HMAC-SHA256 over the topic and first three fields joined with single spaces.
-The bridge accepts a challenge for five seconds and consumes each nonce once.
-The app verifies the HMAC over the result topic, action, nonce and receipt code
-separated by spaces. No key travels over MQTT. The broker still controls access
-to telemetry and native device traffic. Use a trusted network.
+Bloodsucker sends the action, a fresh 32-hex bridge challenge and a random
+32-hex request ID separated by spaces. The bridge accepts each ID once and
+expires challenges after five seconds. These fields prevent duplicate delivery
+and stale replays. They do not authenticate clients.
 
 Other controllers under `garage/<id>` retain the original position-dependent
 controls, pending action handling and fault checks.

@@ -57,7 +57,7 @@ class GarageDoorTest {
         }
     }
 
-    @Test fun contactIsIndependentOfPositionAndAuthorization() {
+    @Test fun supervisedRequestUsesLiveChallengeWithoutPhoneCredentials() {
         sim.emit("availability", "online")
         sim.emit("door/state", "UNKNOWN")
         sim.emit("door/contact", "0")
@@ -69,8 +69,21 @@ class GarageDoorTest {
         sim.emit("door/challenge", "a".repeat(32), retained = true)
         assertFalse(repo.supervisedDoor(door, DoorMotion.CLOSE))
         sim.emit("door/challenge", "a".repeat(32))
-        assertFalse(repo.supervisedDoor(door, DoorMotion.OPEN)) // No Android key on the test JVM
-        assertTrue(sim.commands.isEmpty())
+        assertTrue(repo.supervisedDoor(door, DoorMotion.OPEN))
+        val (topic, payload) = sim.commands.single()
+        assertEquals("garage/door/set", topic)
+        assertTrue(payload.matches(Regex("OPEN a{32} [0-9a-f]{32}")))
+        val nonce = payload.substringAfterLast(' ')
+        sim.emit("door/result", """{"action":"OPEN","nonce":"$nonce","code":"ACK"}""")
+        assertTrue(door.garage?.receipt?.contains("acknowledged") == true)
+        assertEquals(DoorPosition.UNKNOWN, door.garage?.position)
+        assertTrue(repo.supervisedDoor(door, DoorMotion.CLOSE))
+        assertTrue(sim.commands.last().second.startsWith("CLOSE "))
+        sim.disconnect()
+        sim.connection(true, null)
+        sim.emit("availability", "online")
+        assertFalse(repo.supervisedDoor(door, DoorMotion.OPEN))
+        assertEquals(2, sim.commands.size)
     }
 
     @Test fun retainedBridgeSnapshotFormsOneEditableDashboardGroup() {
